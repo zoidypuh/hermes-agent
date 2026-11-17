@@ -10,9 +10,10 @@ from threading import Thread
 from unittest.mock import Mock
 
 import pytest
-import yaml
+import hermes_yaml as yaml
 
 from tools import transcription_tools as tt
+from tools.transcription_common import STT_MODEL_CATALOG
 
 
 @pytest.mark.parametrize(
@@ -59,7 +60,7 @@ def test_local_recovery_contract(tmp_path, monkeypatch, provider, fallback, loca
     result = tt.transcribe_audio(str(audio), model="small", source="voice_mode")
     assert result.get("provider") == (xai_result.get("provider") if expected_provider == "xai" else expected_provider)
     if expected_provider == "xai":
-        xai.assert_called_once_with(str(audio), "grok-stt", language="de", prompt=None)
+        xai.assert_called_once_with(str(audio), STT_MODEL_CATALOG["xai"][0], language="de", prompt=None)
         assert result["fallback_from"] == ("local_command" if provider == "none" else provider)
         assert hooks[-1]["provider"] == "xai"
         assert hooks[-1]["source"] == "voice_mode"
