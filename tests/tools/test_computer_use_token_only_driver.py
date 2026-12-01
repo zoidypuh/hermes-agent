@@ -14,6 +14,7 @@ def backend_for(properties):
     backend._snapshot_tokens = {0: 's00000001:0'}
     backend._session = SimpleNamespace(
         supports_input_property=lambda tool, prop: prop in properties,
+        supports_input_value=lambda tool, prop, value: False,
         supports_capability=lambda *args, **kw: False,
         call_tool=Mock(return_value={'data': 'done', 'structuredContent': {}, 'isError': False}),
     )

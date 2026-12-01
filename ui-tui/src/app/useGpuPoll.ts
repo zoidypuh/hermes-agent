@@ -1,8 +1,8 @@
+import type { SystemGpuResponse } from '@hermes/shared/gateway-types'
 import { useStore } from '@nanostores/react'
 import { useEffect } from 'react'
 
 import type { GatewayClient } from '../gatewayClient.js'
-import type { SystemGpuResponse } from '../gatewayTypes.js'
 import { asRpcResult } from '../lib/rpc.js'
 
 import type { BatteryCategory, GpuInfo } from './interfaces.js'

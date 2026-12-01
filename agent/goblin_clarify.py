@@ -113,7 +113,7 @@ def load_request_skill(agent, message, history):
 
 
 def ask(agent, route, questions):
-    from tools.clarify_gateway import get_clarify_timeout
+    from approval.clarify_gateway import get_clarify_timeout
 
     notice = ("No user answer was received through Goblin Relay. Do not treat a recommended "
               "choice as accepted. Stop the dependent work and report the unanswered question.")

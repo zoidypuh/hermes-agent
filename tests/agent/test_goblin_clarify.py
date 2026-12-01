@@ -38,7 +38,7 @@ def test_real_inline_dispatch_uses_current_request_and_restores_cli(monkeypatch)
 
 
 def test_no_answer_never_selects_recommended_or_opens_cli(monkeypatch):
-    from tools import clarify_gateway
+    from approval import clarify_gateway
     monkeypatch.setattr(clarify_gateway, "get_clarify_timeout", lambda:1)
     agent = SimpleNamespace(platform="cli", clarify_callback=Mock())
     goblin.bind_request(agent, HEADER)

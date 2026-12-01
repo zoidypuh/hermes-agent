@@ -226,6 +226,10 @@ _EXHAUSTED_FIRST_ATTEMPT_LEADS: dict[str, str] = {
 
 # Terminal copy for a non-retryable provider rejection, keyed by classifier reason.
 _NONRETRYABLE_COPY: dict[str, str] = {
+    FailoverReason.reasoning_configuration.value: (
+        "{label} rejected the configured reasoning level for {model}. Choose an available reasoning effort "
+        "in the session/model settings or the relevant auxiliary task's reasoning_effort setting."
+    ),
     FailoverReason.model_not_found.value: (
         "Model '{model}' isn't available on {label}. Pick a different model with /model "
         "(or `hermes model` in a terminal).{prefix_hint}"
@@ -260,6 +264,11 @@ _NONRETRYABLE_COPY: dict[str, str] = {
         "A firewall/CDN in front of {label} blocked the request before it reached the model, so "
         "your key is probably fine. Set a custom User-Agent via the provider's extra_headers, check "
         "the proxy/WAF rules, or switch providers with /model."
+    ),
+    FailoverReason.region_blocked.value: (
+        "{label} doesn't serve requests from the region this one came from, so '{model}' can't "
+        "be reached from here; your key is fine. Switch to a provider that serves your region "
+        "with /model (or route through one that does)."
     ),
     FailoverReason.guardrail_blocked.value: (
         "{label}'s prompt-injection guardrail rejected this request before it reached any model, so "
@@ -305,6 +314,10 @@ FAILURE_CAUSE_GLOSS: dict[str, str] = {
     FailoverReason.auth.value: "the AI model service rejected the sign-in",
     FailoverReason.auth_permanent.value: "the AI model service rejected the sign-in",
     FailoverReason.upstream_blocked.value: "a firewall/CDN in front of the AI model service blocked the request",
+    FailoverReason.region_blocked.value: "the AI model service does not serve requests from this region",
+    FailoverReason.reasoning_configuration.value: (
+        "the AI model service does not allow the configured reasoning level for this model"
+    ),
     FailoverReason.guardrail_blocked.value: "the AI model service's prompt-injection guardrail rejected the request",
     FailoverReason.model_not_found.value: "the model {subject} uses was not found at the AI model service",
     FailoverReason.content_policy_blocked.value: "the AI model service's safety filter rejected the request",
@@ -367,9 +380,8 @@ _ONE_OFF_COPY: dict[str, str] = {
         "your settings (compression.enabled). Run /compress to shrink it now, /new to start "
         "fresh, or pick a model with a bigger context window."
     ),
-    # Wording deliberately avoids the overflow phrases gateway/run_turn.py matches on
-    # (``_CONTEXT_OVERFLOW_ERROR_PHRASES``): this failure is transient, so the user's
-    # message must stay in the transcript and the session must not be auto-reset.
+    # Transient: stamped ``server_error`` (agent/turn_overflow.py), so the gateway keeps the user's
+    # message in the transcript and does not auto-reset the session.
     "server_context_rejection": (
         "The model server rejected this request as too large, but this conversation is only "
         "about {tokens:,} tokens — well under the {window:,}-token window Hermes knows for "
@@ -514,32 +526,42 @@ def _login_owned_by_external_cli(slug: str) -> bool:
     return getattr(plugin_profile(slug), "auth_type", "") == "external_process" and plugin_auth_handler(slug) is None
 
 
-def relogin_command_hint(provider: Any) -> str:
-    """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
-    the exact OAuth command for a known OAuth slug, ``hermes auth add <slug>`` for a known API-key
-    slug, and the ``<provider>`` placeholder when the slug is unknown — always carrying the
-    ``-p <profile>`` selector so a profile user never re-signs the ROOT store (#114012)."""
+def auth_add_command(slug: str, *, auth_type: Optional[str] = None) -> str:
+    """``hermes [-p <profile> ]auth add <slug>[ --type <auth_type>]`` for the active profile's store."""
     from hermes_constants import profile_cli_selector
 
+    return f"hermes {profile_cli_selector()}auth add {slug}" + (f" --type {auth_type}" if auth_type else "")
+
+
+def relogin_command_hint(provider: Any, agent: Any = None) -> str:
+    """Re-sign-in command for a rejected credential on surfaces that may not know the provider:
+    the exact OAuth command for a known OAuth slug (or when ``agent``'s live credential is a sign-in),
+    ``hermes auth add <slug>`` for a known API-key slug, and the ``<provider>`` placeholder when the
+    slug is unknown — always carrying the ``-p <profile>`` selector so a profile user never re-signs
+    the ROOT store (#114012)."""
     slug = str(provider or "").strip().lower()
     if not slug:
-        return f"hermes {profile_cli_selector()}auth add <provider>"
+        return auth_add_command("<provider>")
     from agent.error_surface import auth_kind
 
-    if _login_owned_by_external_cli(slug) or auth_kind(slug) == "oauth":
+    if _login_owned_by_external_cli(slug) or auth_kind(slug, agent) == "oauth":
         return oauth_relogin_command(slug)
-    return f"hermes {profile_cli_selector()}auth add {slug}"
+    return auth_add_command(slug)
 
 
 def nonretryable_copy(
     classified: Any, *, provider: Any, model: Any, summary: str, prefix_suggestion: Optional[str] = None,
+    agent: Any = None,
 ) -> str:
-    """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx)."""
+    """Chat copy for a terminal non-retryable rejection (auth, model missing, TLS, generic 4xx).
+
+    ``agent`` is the turn's agent: a sign-in it sent (a Claude Code login on Anthropic) gets the
+    re-login copy even when the provider sits on the API-keys tab (#158828)."""
     label = provider_label_for(provider)
     if getattr(classified, "is_auth", False):
         from agent.error_surface import auth_kind
 
-        template = _AUTH_COPY[auth_kind(str(provider or ""))]
+        template = _AUTH_COPY[auth_kind(str(provider or ""), agent)]
     else:
         template = _NONRETRYABLE_COPY.get(classified.reason.value, _NONRETRYABLE_DEFAULT_COPY)
     prefix_hint = (
@@ -570,3 +592,19 @@ def short_detail(exc: Any, limit: int = 200) -> str:
 class _Defaults(dict):
     def __missing__(self, key: str) -> str:
         return ""
+
+
+# Terminal status label per non-retryable reason (default names the HTTP status).
+_NONRETRYABLE_LABELS = {
+    FailoverReason.reasoning_configuration: "Reasoning configuration rejected; configure an available reasoning effort",
+    FailoverReason.content_policy_blocked: "The provider's safety filter refused this request",
+    FailoverReason.upstream_blocked: "A firewall/CDN in front of the provider blocked this request",
+    FailoverReason.region_blocked: "The provider does not serve requests from your region",
+    FailoverReason.guardrail_blocked: "The provider's prompt-injection guardrail rejected this request",
+    FailoverReason.ssl_cert_verification: "The provider's security certificate could not be verified",
+    # Only reached after the one-shot image shrink ran (recover_after_classification sets the flag first).
+    FailoverReason.image_too_large: "Request still exceeded the provider's size limit after shrinking images",
+}
+_REASON_EXTRA_LINES = {FailoverReason.region_blocked: (  # Extra guidance without branching the ladder below.
+    "   💡 The provider doesn't serve this region for this model — the key itself was accepted.",
+    "      Switch providers (or egress from a supported region) with /model.")}

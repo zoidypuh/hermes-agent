@@ -52,7 +52,7 @@ async def test_enrich_message_with_transcription_returns_tuple_for_empty_content
     runner._has_setup_skill = lambda: False
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={
             "success": True,
             "transcript": "hello from a captionless voice note",
@@ -82,7 +82,7 @@ async def test_enrich_message_with_transcription_guards_empty_transcript():
     runner._has_setup_skill = lambda: False
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "   \n\t", "provider": "local_command"},
     ):
         result, transcripts = await runner._enrich_message_with_transcription(
@@ -102,7 +102,6 @@ async def test_local_recovery_is_not_repeated_by_gateway(fallback_from):
     from unittest.mock import Mock
 
     runner = GatewayInboundMixin()
-    runner._untranscribed_audio_note = lambda path: "untranscribed"
     result = {"success": False, "transcript": "", "error": "cloud unavailable"}
     if fallback_from:
         result["fallback_from"] = fallback_from
@@ -111,11 +110,13 @@ async def test_local_recovery_is_not_repeated_by_gateway(fallback_from):
     transcript, note = await runner._transcribe_one_clip("clip.wav", primary, passive_local)
     if fallback_from:
         passive_local.assert_not_called()
-        assert transcript is None and note == "untranscribed"
+        assert transcript is None and "could not be transcribed" in note and "clip.wav" in note
     else:
         passive_local.assert_called_once_with("clip.wav")
         assert transcript == "local recovered"
 
+
+@pytest.mark.asyncio
 async def test_successful_transcription_keeps_the_audio_path():
     """A SUCCESSFUL transcription must still record where the audio is.
 
@@ -132,7 +133,7 @@ async def test_successful_transcription_keeps_the_audio_path():
     runner._has_setup_skill = lambda: False
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={
             "success": True,
             "transcript": "two cartons please",
@@ -169,7 +170,7 @@ async def test_successful_transcription_uses_the_media_placeholder_grammar():
     runner._has_setup_skill = lambda: False
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "hello", "provider": "local"},
     ):
         result, _ = await runner._enrich_message_with_transcription(
@@ -197,7 +198,7 @@ async def test_transcript_precedes_the_media_marker():
     runner._has_setup_skill = lambda: False
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "send fifty", "provider": "local"},
     ):
         result, _ = await runner._enrich_message_with_transcription(
@@ -223,7 +224,7 @@ async def test_empty_transcript_still_emits_no_media_marker():
     runner._has_setup_skill = lambda: False
 
     with patch(
-        "tools.transcription_tools.transcribe_audio",
+        "speech.transcription.transcriber.transcribe_audio",
         return_value={"success": True, "transcript": "   ", "provider": "local"},
     ):
         result, transcripts = await runner._enrich_message_with_transcription(
@@ -261,7 +262,7 @@ async def test_each_clip_in_a_batch_keeps_its_own_path():
             "provider": "local",
         }
 
-    with patch("tools.transcription_tools.transcribe_audio", side_effect=fake_transcribe):
+    with patch("speech.transcription.transcriber.transcribe_audio", side_effect=fake_transcribe):
         result, transcripts = await runner._enrich_message_with_transcription(
             "",
             list(transcripts_by_path),
