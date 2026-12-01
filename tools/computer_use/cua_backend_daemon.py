@@ -125,9 +125,13 @@ class _EmbeddedCuaDaemon:
         self._process: Any = None
         self._owns_runtime = self._running = False
         self._stderr_tail: deque[str] = deque(maxlen=20)
-        token = uuid.uuid4().hex[:12]
-        self.socket_path = (rf"\\.\pipe\hermes-cua-{token}" if sys.platform == "win32" or driver_cmd.lower().endswith(".exe")
-                            else os.path.join(tempfile.gettempdir(), f"hc-{token}.sock"))
+        self._socket_token = uuid.uuid4().hex[:12]
+        self.socket_path = self._socket_for_command(driver_cmd)
+
+    def _socket_for_command(self, command: str) -> str:
+        if sys.platform == "win32" or command.lower().endswith(".exe"):
+            return rf"\\.\pipe\hermes-cua-{self._socket_token}"
+        return os.path.join(tempfile.gettempdir(), f"hc-{self._socket_token}.sock")
 
     def child_env(self) -> dict[str, str]:
         env = {**_cb().cua_driver_child_env(), "CUA_DRIVER_PERMISSION_MODE": self.permission_mode}
@@ -166,6 +170,8 @@ class _EmbeddedCuaDaemon:
         if not driver_cmd:
             raise RuntimeError(_driver.cua_driver_install_hint())
         self._command, self._mcp_args = _driver._resolve_mcp_invocation(driver_cmd)
+        # Managed drivers resolve only at launch; WSL may select a Windows executable here.
+        self.socket_path = self._socket_for_command(self._command)
         env = self._sanitized_env()
         command = _embedded_daemon_spawn_command(self._command, self._serve_args(), platform=sys.platform)
         popen_kwargs: dict[str, Any] = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,

@@ -118,6 +118,7 @@ def _parse_elements_from_structured(raw_elements: list[dict[str, Any]]) -> list[
             bounds=bounds,
             # Opaque `s{snapshot_hex}:{index}` token — the driver owns parse + LRU semantics.
             element_token=token if isinstance(token, str) and token else None,
+            attributes={key: raw[key] for key in ("value", "actions", "enabled") if key in raw},
         ))
     return elements
 

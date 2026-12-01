@@ -95,7 +95,9 @@ def _sorted_windows(out: dict[str, Any]) -> list[dict[str, Any]]:
 def _tree_and_title(out: dict[str, Any]) -> tuple[str, str]:
     """``(tree_markdown, window_title)`` from a get_window_state result."""
     tree = _split_tree_text(data if isinstance((data := out.get("data")), str) else "")[1]
-    return tree, (match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else "")
+    title = (out.get("structuredContent") or {}).get("window_title")
+    return tree, (title if isinstance(title, str) else
+                  match.group(1) if (match := re.search(r'AXWindow\s+"([^"]+)"', tree)) else "")
 
 def _gws_is_empty(out: dict[str, Any]) -> bool:
     """True when a get_window_state result carries neither a screenshot nor a parseable tree. Modern
@@ -137,6 +139,9 @@ class _CaptureMixin:
     def _call_capture_tool(self, name: str, args: dict[str, Any]) -> dict[str, Any]:
         """Call a capture-stage tool and disarm state on transport or logical failure."""
         with self._disarming():
+            if name == "get_window_state" and self._session.supports_input_property(name, "full_output"):
+                # New drivers default to markdown without the tokens and frames input needs.
+                args = {**args, "full_output": True}
             out = self._session.call_tool(name, args)
             if out.get("isError") is True:
                 message = out.get("data")
