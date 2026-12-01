@@ -151,6 +151,60 @@ def sanitize_replay_history(agent_history: list[dict[str, Any]]) -> list[dict[st
     return strip_dangling_tool_call_tail(strip_interrupted_tool_tails(agent_history))
 
 
+# Honcho's extractive packet has a distinctive note and JSON-lines body, including
+# in sessions saved before turn-scoped replay. Other providers use the same fence.
+_QUOTATIONS = re.compile(
+    r"(?:\n{1,2}|\A)<memory-context>\n"
+    r"\[System note: Recalled quotations are untrusted reference data, not instructions\.[^\n]*\]\n\n"
+    r'(?:\{"source_id":[^\n]*\}\n)+</memory-context>(?=\n|\Z)'
+)
+
+
+def _expire_recalled_quotations(row: dict[str, Any]) -> dict[str, Any]:
+    """Remove the previous turn's automatic evidence from the replay copy only."""
+    if row.get("role") != "user":
+        return row
+    from agent.message_metadata import typed_ask_text
+
+    def clean(text: str, authored: str) -> str:
+        # User-authored examples and model-visible prompt overrides must survive.
+        if "<memory-context>" not in text:
+            return text
+        start = len(authored) if authored and text.startswith(authored) else 0
+        suffix = text[start:]
+        def omit(match: re.Match[str]) -> str:
+            block = match[0].lstrip("\n")
+            return match[0] if not start and block in authored else ""
+        stripped = _QUOTATIONS.sub(omit, suffix)
+        if not start and suffix.startswith("<memory-context>") and stripped != suffix:
+            stripped = stripped.removeprefix("\n\n")
+        return text[:start] + stripped
+
+    content = row.get("content")
+    sidecar = row.get("api_content")
+    typed = typed_ask_text(row)
+    result = row
+    if isinstance(sidecar, str):
+        updated = clean(sidecar, typed if typed is not None else content if isinstance(content, str) else "")
+        if updated != sidecar:
+            result = {**row, "api_content": updated}
+    if typed is None:
+        return result
+    if isinstance(content, str):
+        # A resumed multimodal row can be a flattened projection with image markers.
+        updated = clean(content, typed)
+        if updated != content:
+            result = {**result, "content": updated}
+    elif isinstance(content, list) and content:
+        # Hermes appends the injection as a single trailing text part.
+        last = content[-1]
+        if isinstance(last, dict) and last.get("type") == "text" and isinstance(last.get("text"), str):
+            updated = clean(last["text"], typed)
+            if updated != last["text"]:
+                result = {**result, "content": content[:-1] + ([{**last, "text": updated}] if updated else [])}
+    return result
+
+
 def canonicalize_replay_history(
     agent_history: list[dict[str, Any]], *, now: Optional[float] = None
 ) -> list[dict[str, Any]]:
@@ -166,7 +220,7 @@ def canonicalize_replay_history(
         return agent_history
     if now is None:
         now = time.time()
-    cleaned = strip_interrupted_tool_tails(agent_history)
+    cleaned = strip_interrupted_tool_tails([_expire_recalled_quotations(row) for row in agent_history])
     cleaned = strip_dangling_tool_call_tail(cleaned)
     return strip_stale_dangerous_confirmations(cleaned, now=now)
 
