@@ -757,8 +757,10 @@ class CLIChatTurnMixin:
             elif modern:
                 from hermes_cli.cli_modern_layout import answer_label, closing_separator
                 _cprint(answer_label())
+                # Rich lays out Markdown list cells before the terminal sees them.
+                # Disabling its wrapping there crops long items to a single row.
                 ChatConsole().print(_render_final_assistant_content(response, mode=mode),
-                                    style=_resp_text, soft_wrap=True)  # terminal wraps; resize re-flows
+                                    style=_resp_text, soft_wrap=mode != "render")
                 _cprint(closing_separator(True))
             else:
                 ChatConsole().print(Panel(

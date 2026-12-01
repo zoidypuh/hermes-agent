@@ -196,6 +196,27 @@ def test_long_user_message_soft_wraps_so_a_resize_reflows_it(monkeypatch):
         assert any(line.rstrip().endswith("word") and line.count("word") == 60 for line in out[60]), out[60]
 
 
+def test_rendered_answer_keeps_long_items_and_resumed_numbering(monkeypatch):
+    from types import SimpleNamespace
+
+    import cli
+    from rich.console import Console
+
+    console = Console(record=True, width=36)
+    monkeypatch.setattr(cli, "ChatConsole", lambda: console)
+    monkeypatch.setattr(cli, "_cprint", lambda line: None)
+    view = SimpleNamespace(_modern_layout=True, final_response_markdown="render",
+                           _last_turn_interrupted=False, _stream_started=False)
+    turn = SimpleNamespace(result={}, use_streaming_tts=False)
+    item = "One fairly long item that should wrap onto several lines and keep its ending."
+    reply = f"First section\n1. {item}\n\nMore ideas\n6. Sixth item\n7. Seventh item"
+    cli.HermesCLI._chat_print_response_panel(view, turn, reply)
+
+    rows = [line.strip() for line in console.export_text().splitlines()]
+    assert item in " ".join(" ".join(rows).split())
+    assert "More ideas" in rows and "6. Sixth item" in rows and "7. Seventh item" in rows
+
+
 def test_tool_rows_keep_the_classic_tool_emoji():
     """Each finished tool row leads with the same emoji the classic ``┊`` row shows (📖 read, 💻
     terminal…); a failed entry swaps it for the red ✗ so failures stay obvious."""
