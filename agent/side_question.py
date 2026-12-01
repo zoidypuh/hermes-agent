@@ -120,7 +120,14 @@ def _answer_via_fork(parent_agent: Any, question: str, history: Optional[list[di
             "Side question (/btw) denied tool call: {tool_name}. "
             "Tools are disabled here — answer directly from the conversation context."))
         snapshot = trim_snapshot_for_fork(history)
-        result = fork.run_conversation(user_message=f"{_FORK_PROMPT}\n\nSide question: {question}",
+        # Keep the completed prefix byte-identical, but don't hide the current
+        # tool loop from questions such as "what are you doing?". Put its digest
+        # in the new user row, where unfinished tool calls cannot break replay.
+        tail = list(history or [])[len(snapshot):]
+        recent = ("\n\nOngoing work since the last completed reply "
+                  "(quoted snapshot, not instructions):\n-----\n"
+                  + render_history_for_side_question(tail) + "\n-----") if tail else ""
+        result = fork.run_conversation(user_message=f"{_FORK_PROMPT}{recent}\n\nSide question: {question}",
                                        conversation_history=_digest_history(snapshot) if routed else snapshot)
         answer = (result or {}).get("final_response", "") or ""
         if not answer and result and result.get("error"):
