@@ -1,6 +1,7 @@
 """Terminal-only styling for the shared three-line learning tip."""
 
 import re
+from itertools import pairwise
 
 from rich.markdown import CodeBlock, Markdown
 from rich.syntax import Syntax
@@ -30,3 +31,14 @@ class TipCodeBlock(CodeBlock):
 class TerminalMarkdown(Markdown):
     # Copy the dispatch map: changing Rich's global map would affect other UIs.
     elements = {**Markdown.elements, "fence": TipCodeBlock}
+
+    def __init__(self, markup: str):
+        super().__init__(markup)
+        # CommonMark only lets "1." interrupt a paragraph. When an answer
+        # resumes at e.g. "6." after a label, retain the typed item boundaries.
+        for token in self.parsed:
+            children = token.children or []
+            for previous, current in pairwise(children):
+                if (previous.type == "softbreak" and current.type == "text"
+                        and re.match(r"[0-9]{1,9}[.)]\s", current.content)):
+                    previous.type = "hardbreak"
