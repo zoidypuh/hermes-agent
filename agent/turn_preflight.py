@@ -71,6 +71,9 @@ def run_preflight_compression(
         _compression_deferred_result, _maybe_grow_local_window, _provider_overflow_exhausted_result,
         _should_skip_model_call_for_reference_handoff,
     )
+    from agent.context_window_refresh import refresh_configured_context_window
+
+    refresh_configured_context_window(agent)
 
     def _done(action: str, result: Optional[dict[str, Any]] = None) -> PreflightGateVerdict:
         v.action, v.result = action, result

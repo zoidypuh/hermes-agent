@@ -132,6 +132,9 @@ def run_turn_start_compaction(
     current_turn_user_idx: int, user_message: Any, effective_task_id: str,
 ) -> CompactionOutcome:
     """Idle compaction, then preflight compression (or the uncompressed guard)."""
+    from agent.context_window_refresh import refresh_configured_context_window
+
+    refresh_configured_context_window(agent)
     out = CompactionOutcome(
         messages=messages, active_system_prompt=active_system_prompt,
         conversation_history=conversation_history, current_turn_user_idx=current_turn_user_idx,

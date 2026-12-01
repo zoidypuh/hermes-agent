@@ -141,22 +141,26 @@ _CEILING_NO_TEXT = (
 _MIN_CONTINUATION_HEADROOM = 512
 _WINDOW_FILLED = (
     "⚠️ **Context window full.** The prompt used {prompt:,} of this model's {ctx:,}-token "
-    "context window, leaving no room to answer in. This is a context-window limit, not an "
+    "context window; generated tokens also use that window, leaving too little room to continue. This is a context-window limit, not an "
     "output-length limit.\n\nTo fix this:\n→ Compress the conversation with `/compress` or start "
     "a new session\n→ Or raise the model's context window (e.g. Ollama `num_ctx`)"
 )
 
 
 def _prompt_filled_window(agent: Any, response: Any) -> Optional[tuple[int, int]]:
-    """``(prompt_tokens, context_length)`` when this response's usage shows the prompt left
-    less than ``_MIN_CONTINUATION_HEADROOM`` in the window compression resolves for the
-    model; ``None`` (keep continuing) when either number is unknown."""
+    """``(prompt_tokens, context_length)`` when the prompt leaves too little room or
+    prompt plus generation exhausts the window; None when capacity is unknown."""
     ctx = int(getattr(getattr(agent, "context_compressor", None), "context_length", 0) or 0)
     usage = getattr(response, "usage", None)
     if not (ctx and usage):
         return None
-    prompt = normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode).prompt_tokens
-    return (prompt, ctx) if prompt and ctx - prompt < _MIN_CONTINUATION_HEADROOM else None
+    normalized = normalize_usage(usage, provider=agent.provider, api_mode=agent.api_mode)
+    prompt = normalized.prompt_tokens
+    # A request can start with room, then consume the rest of a resized local
+    # window during generation. finish_reason=length alone does not distinguish
+    # this from an output cap; its reported usage does.
+    exhausted = prompt + normalized.output_tokens >= ctx
+    return (prompt, ctx) if prompt and (ctx - prompt < _MIN_CONTINUATION_HEADROOM or exhausted) else None
 
 
 def normalize_response_for_agent(agent: Any, response: Any) -> Any:
@@ -486,8 +490,8 @@ def recover_from_truncation(
     elif st.is_stub:
         _banner = "Response truncated — stream ended before completion"
     elif st.window_filled:
-        _banner = (f"Response truncated (finish_reason='length') - the prompt filled the context window "
-                   f"({st.window_filled[0]:,}/{st.window_filled[1]:,} tokens)")
+        _banner = (f"Response truncated (finish_reason='length') - context window exhausted "
+                   f"(prompt {st.window_filled[0]:,}, capacity {st.window_filled[1]:,} tokens)")
     else:
         _banner = "Response truncated (finish_reason='length') - model hit max output tokens"
     agent._vprint(f"{agent.log_prefix}⚠️  {_banner}", force=True, diagnostic=True)
