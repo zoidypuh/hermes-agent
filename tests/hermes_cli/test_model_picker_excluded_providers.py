@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import pytest
 
+from hermes_cli.main import select_provider_and_model
+
 
 @pytest.fixture
 def config_home(tmp_path, monkeypatch):
@@ -42,8 +44,6 @@ def _capture_provider_labels(config_home):
     """Drive ``select_provider_and_model`` and return the provider-menu labels
     shown to the user (the first ``_prompt_provider_choice`` call). Cancels
     immediately after capturing."""
-    from hermes_cli.main import select_provider_and_model
-
     captured: dict = {}
 
     def _capture_and_cancel(labels, default=0, title=None):
@@ -219,3 +219,56 @@ def test_unconfigured_rows_empty_excluded_is_noop():
     empty = {r["slug"].lower() for r in _append_unconfigured_rows([], _picker_ctx(excluded=[]))}
     none = {r["slug"].lower() for r in _append_unconfigured_rows([], _picker_ctx(excluded=None))}
     assert base == empty == none
+
+
+@pytest.mark.parametrize("shape", ["providers", "custom_providers"])
+@pytest.mark.parametrize("excluded", ["retired-proxy", "CUSTOM:RETIRED-PROXY"])
+def test_saved_endpoint_exclusion_matches_cli_and_chat(config_home, shape, excluded):
+    """Hiding a saved endpoint must work on both menus without deleting its runtime route."""
+    from hermes_cli.config import load_config
+    from hermes_cli.inventory import build_models_payload, load_picker_context
+    from hermes_cli.main_provider_setup import _named_custom_provider_map, _build_provider_picker_rows
+
+    entry = {"name": "Retired Proxy", "base_url": "http://127.0.0.1:12345/v1",
+             "api_key": "test-key", "models": {"saved-model": {}}, "discover_models": False}
+    provider_cfg = {"retired-proxy": entry} if shape == "providers" else [entry]
+    _write_config(config_home, **{shape: provider_cfg})
+    cfg = load_config()
+    custom_map = _named_custom_provider_map(cfg)
+    with patch("hermes_cli.model_setup_flows_local.local_models_available", return_value=False):
+        baseline, _ = _build_provider_picker_rows(cfg, "", {}, custom_map)
+        assert any(key == "custom:retired-proxy" for key, _, _ in baseline)
+        cfg["model_catalog"] = {"excluded_providers": [excluded]}
+        filtered, _ = _build_provider_picker_rows(cfg, "", {}, custom_map)
+    assert not any(key == "custom:retired-proxy" for key, _, _ in filtered)
+
+    _write_config(config_home, **{shape: provider_cfg},
+                  model_catalog={"excluded_providers": [excluded]})
+    with patch("agent.models_dev.fetch_models_dev", return_value={}), \
+         patch("hermes_cli.model_switch_providers._build_curated_lists", return_value={}), \
+         patch("hermes_cli.model_switch_providers._collect_authed_provider_slugs", return_value=[]):
+        payload = build_models_payload(load_picker_context(), for_picker=True,
+                                       probe_custom_providers=False)
+    assert not any(row.get("slug") in {"retired-proxy", "custom:retired-proxy"}
+                   for row in payload["providers"])
+    assert load_config()[shape] == provider_cfg
+
+
+def test_excluded_moa_is_not_reinserted_by_inventory():
+    from hermes_cli.inventory import build_models_payload
+
+    with patch("hermes_cli.model_switch.list_authenticated_providers", return_value=[]), \
+         patch("hermes_cli.inventory._local_runtime_row", return_value=None), \
+         patch("hermes_cli.inventory._moa_provider_row", return_value={"slug": "moa", "models": ["preset"]}):
+        payload = build_models_payload(_picker_ctx(excluded=["moa"]))
+    assert payload["providers"] == []
+
+
+def test_gateway_picker_honors_moa_exclusion():
+    from hermes_cli.model_switch_providers import list_picker_providers
+
+    with patch("hermes_cli.model_switch.list_authenticated_providers", return_value=[]), \
+         patch("hermes_cli.model_switch_providers._prepend_moa_picker_provider",
+               return_value=[{"slug": "moa", "models": ["preset"]}]):
+        assert list_picker_providers(include_moa=True)[0]["slug"] == "moa"
+        assert list_picker_providers(include_moa=True, excluded_providers=["MOA"]) == []

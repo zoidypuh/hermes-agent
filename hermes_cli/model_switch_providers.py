@@ -1000,6 +1000,8 @@ def _lap_user_provider_rows(b: _PickerBuild, user_providers: dict) -> None:
         if not isinstance(ep_cfg, dict) or not is_provider_enabled(ep_cfg) or ep_name.lower() in b.seen_slugs:
             continue
         display_name = coerce_provider_id(ep_cfg.get("name")) or ep_name
+        if b.excluded & custom_provider_aliases(display_name, str(ep_name)):
+            continue
         api_url = _entry_base_url(ep_cfg, ("base_url", "api", "url"))
         inline_api_key, key_env, cred_identity = _entry_credentials(ep_cfg, "key_env", "api_key_env")
         headers = _extra_headers_from_config(ep_cfg)
@@ -1117,6 +1119,8 @@ def _lap_custom_provider_rows(b: _PickerBuild, custom_providers: list) -> None:
         if not isinstance(entry, dict):
             continue
         raw_name = coerce_provider_id(entry.get("name"))
+        if b.excluded & custom_provider_aliases(raw_name, str(entry.get("provider_key") or "")):
+            continue
         api_url = str(_entry_base_url(entry) or "").strip().rstrip("/")
         if not raw_name or not api_url:
             continue
@@ -1409,7 +1413,7 @@ def list_picker_providers(
         probe_current_custom_provider=probe_current_custom_provider)
     providers = _with_local_runtime_row(providers, current_provider, current_base_url, current_model,
                                         max_models=max_models, excluded_providers=excluded_providers)
-    if include_moa:
+    if include_moa and "moa" not in {str(p).strip().lower() for p in (excluded_providers or [])}:
         providers = _prepend_moa_picker_provider(providers, current_provider=current_provider)
 
     filtered: list[dict] = []

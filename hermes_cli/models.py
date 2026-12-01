@@ -1615,7 +1615,7 @@ def merge_profile_catalog(normalized: str, profile, live: Optional[list[str]]) -
         else:
             primary, secondary = (live, curated) if normalized in _LIVE_FIRST_PICKER_PROVIDERS else (curated, live)
             rows = _merge_unique(primary, secondary, key=_model_dedup_key)
-    return _drop_delisted_opencode_models(normalized, rows)
+    return _chat_catalog_rows(_drop_delisted_opencode_models(normalized, rows))
 
 
 def _drop_delisted_opencode_models(normalized: str, rows: Optional[list[str]]) -> Optional[list[str]]:

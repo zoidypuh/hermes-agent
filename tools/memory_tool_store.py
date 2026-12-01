@@ -190,6 +190,10 @@ class MemoryStore:
         self.memory_entries: list[str] = []
         self.user_entries: list[str] = []
         self.memory_char_limit, self.user_char_limit = memory_char_limit, user_char_limit
+        from tools.memory_user_profile import shared_user_profile
+        shared = shared_user_profile()
+        if shared:
+            self.user_char_limit = shared[1]
         self.memory_enabled, self.user_profile_enabled = memory_enabled, user_profile_enabled
         self._system_prompt_snapshot: dict[str, str] = {"memory": "", "user": ""}
         self._consolidation_failures = 0  # per turn; reset by reset_consolidation_failures()
@@ -264,7 +268,7 @@ class MemoryStore:
         still be atomically replaced."""
         from tools import memory_tool as _mt  # fcntl/msvcrt live (and are patched) there
         fcntl, msvcrt = _mt.fcntl, _mt.msvcrt
-        lock_path = path.with_suffix(path.suffix + ".lock")
+        lock_path = path.resolve().with_suffix(path.suffix + ".lock")
         from hermes_constants import mkdir_under_hermes_home
 
         mkdir_under_hermes_home(lock_path.parent)
@@ -303,7 +307,11 @@ class MemoryStore:
     @staticmethod
     def _path_for(target: str) -> Path:
         from tools import memory_tool  # get_memory_dir is monkeypatched there
-        return memory_tool.get_memory_dir() / ("USER.md" if target == "user" else "MEMORY.md")
+        path = memory_tool.get_memory_dir() / ("USER.md" if target == "user" else "MEMORY.md")
+        if target == "user":
+            from tools.memory_user_profile import user_profile_path
+            return user_profile_path(path)
+        return path
 
     def _entries_for(self, target: str) -> list[str]:
         return self.user_entries if target == "user" else self.memory_entries

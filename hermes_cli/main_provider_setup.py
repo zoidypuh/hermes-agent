@@ -931,6 +931,7 @@ def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict
     ``model_catalog.excluded_providers`` (slug or alias, case-insensitive) like the gateway/TUI."""
     from hermes_cli.models import CANONICAL_PROVIDERS, _PROVIDER_ALIASES
     from hermes_cli.models_catalog_static import group_providers, listed_canonical_providers, provider_group_for_slug
+    from hermes_cli.providers import custom_provider_aliases
     canonical_descs = {p.slug: p.tui_desc for p in CANONICAL_PROVIDERS}
     listed = listed_canonical_providers()
     _cli_excluded = {
@@ -981,6 +982,9 @@ def _build_provider_picker_rows(config: dict, active: str, provider_labels: dict
             _add(slug, label, [], bool(active) and slug == active)
 
     for key, provider_info in custom_provider_map.items():
+        aliases = custom_provider_aliases(provider_info["name"], provider_info.get("provider_key", ""))
+        if key.lower() in _cli_excluded or _cli_excluded & aliases:
+            continue
         saved_model = provider_info.get("model", "")
         model_hint = f" — {saved_model}" if saved_model else ""
         _add(key, f"{provider_info['name']} ({_short_url(provider_info['base_url'])}){model_hint}", [],

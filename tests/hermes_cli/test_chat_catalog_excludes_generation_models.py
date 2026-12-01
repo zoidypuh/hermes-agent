@@ -120,3 +120,14 @@ def test_capability_typed_id_is_rejected_once_the_catalog_has_seen_it():
         rejected = _validate_switch(state)
 
     assert rejected is not None and rejected.success is False
+
+
+def test_setup_profile_catalog_matches_chat_catalog_for_plugin_generation_ids():
+    """Plugin-owned catalogs must offer the same chat models during setup and in /model."""
+    from hermes_cli.models import merge_profile_catalog
+
+    profile = ProviderProfile(name="example-proxy", fallback_models=("text-model", "vendor/image-pro"))
+    assert merge_profile_catalog("example-proxy", profile,
+                                 ["text-model", "vision-chat", "vendor/text-to-video"]) == [
+        "text-model", "vision-chat"]
+    assert merge_profile_catalog("example-proxy", profile, None) == ["text-model"]

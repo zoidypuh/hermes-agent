@@ -104,7 +104,8 @@ def build_models_payload(
 
     rows, local_row = inject_local_runtime_row(rows, ctx)
 
-    moa_row = _moa_provider_row(ctx.current_provider)
+    moa_row = (_moa_provider_row(ctx.current_provider)
+               if "moa" not in {str(p).strip().lower() for p in (ctx.excluded_providers or [])} else None)
     if moa_row is not None:
         rows = [moa_row] + _without_slug(rows, "moa")
 

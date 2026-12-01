@@ -562,6 +562,8 @@ def _element_to_dict(e: UIElement) -> dict[str, Any]:
     # A zero rect is "geometry unknown", not a position — null it so no coordinate= is ever derived from it (the index still works).
     return {"index": e.index, "role": e.role, "label": e.label[:_MAX_ELEMENT_LABEL_CHARS],
             "bounds": None if _bounds_unknown(e.bounds) else list(e.bounds), "app": e.app,
+            **{key: (value[:_MAX_ELEMENT_LABEL_CHARS] if isinstance(value, str) else value)
+               for key, value in e.attributes.items() if key in {"value", "actions", "enabled"}},
             **({"label_truncated": True} if len(e.label) > _MAX_ELEMENT_LABEL_CHARS else {})}
 
 def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str]:
@@ -571,10 +573,9 @@ def _format_elements(elements: list[UIElement], max_lines: int = 40) -> list[str
     return out + ([f"  ... +{len(elements) - max_lines} more (call capture with app= to narrow)"] if len(elements) > max_lines else [])
 
 def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int) -> tuple[Optional[float], Optional[str]]:
-    """(scale, note) when element bounds live in a different coordinate space than the screenshot, else (None, None).
-    On HiDPI displays AX bounds are native while the screenshot is downscaled, so coordinate= clicks read off the
-    screenshot miss by the scale factor. 5% slack: window chrome can hang a few px past the captured frame without
-    implying a different space. Scale heuristic: larger axis ratio wins."""
+    """Warn about mismatched bounds without inferring an unsupported pixel transform.
+    Desktop offsets, clipping and DPI can all extend a frame beyond the window image.
+    Element extents alone cannot distinguish them or establish a coordinate scale."""
     if not elements or image_width <= 0 or image_height <= 0:
         return None, None
     max_x = max_y = 0
@@ -586,10 +587,11 @@ def _bounds_hints(elements: list[UIElement], image_width: int, image_height: int
         max_x, max_y = max(max_x, int(x) + int(w)), max(max_y, int(y) + int(h))
     if max_x <= image_width * 1.05 and max_y <= image_height * 1.05:
         return None, None
-    note = (f"element bounds are in native desktop coordinates (extend to ~{max_x}x{max_y}), "
-            f"NOT screenshot pixels ({image_width}x{image_height}). coordinate= clicks expect the native "
-            "space — derive click points from element bounds, or scale screenshot positions up accordingly")
-    return round(max(max_x / image_width, max_y / image_height), 2), note
+    note = (f"element bounds extend to ~{max_x}x{max_y}, beyond the screenshot "
+            f"({image_width}x{image_height}); they may be native desktop coordinates or clipped frames. "
+            "Use element indices, or read coordinate= points from the captured window screenshot. "
+            "Do not infer a pixel scale from element bounds")
+    return None, note
 
 
 def _capture_view(cap: CaptureResult, max_elements: int) -> SimpleNamespace:

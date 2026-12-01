@@ -179,6 +179,10 @@ class TestForkPath:
         history = [
             {"role": "user", "content": "fix foo.py"},
             {"role": "assistant", "content": "fixed"},
+            {"role": "user", "content": "now investigate the failing startup"},
+            {"role": "assistant", "content": "", "tool_calls": [
+                {"id": "call-1", "function": {"name": "terminal"}}]},
+            {"role": "tool", "tool_call_id": "call-1", "content": "GPU pressure caused the restart"},
         ]
         with patch("agent.background_review.build_cache_parity_fork", fake_build), \
              patch("hermes_cli.plugins.set_thread_tool_whitelist",
@@ -190,7 +194,10 @@ class TestForkPath:
 
         assert answer == "it was foo.py"
         assert whitelists == [set()]  # every tool denied at dispatch
-        assert calls["history"] == history  # full snapshot replayed verbatim
+        assert calls["history"] == history[:2]  # completed prefix replayed verbatim
+        assert "now investigate the failing startup" in calls["user_message"]
+        assert "GPU pressure caused the restart" in calls["user_message"]
+        assert len(history) == 5  # live history remains intact
         assert "which file?" in calls["user_message"]
         assert calls["write_origin"] == "side_question"
 
