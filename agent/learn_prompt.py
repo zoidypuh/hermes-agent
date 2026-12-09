@@ -90,7 +90,17 @@ Quality bar:
 - Larger scripts/parsers belong in a `scripts/` file (add via
   `skill_manage` write_file), referenced from SKILL.md by relative path — not
   inlined for the agent to re-type every run. References go in `references/`,
-  templates in `templates/`."""
+  templates in `templates/`.
+
+Signature (required):
+- Every agent that creates or edits a skill signs the SKILL.md: append at the
+  very bottom, as the last lines:
+    ---
+    Written 2026-12-09 by <agent/profile> (<model>): <what changed>
+  Use `Written` for a new skill, `Edited` for a change. Name the agent or
+  profile and the model, the date, and a one-line summary of the change.
+- On every later edit, append a new signature line below the existing ones.
+  Never remove or rewrite earlier signatures."""
 
 
 # book-to-skill layout (MIT): lean always-loaded index + per-chapter files on

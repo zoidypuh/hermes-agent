@@ -196,6 +196,20 @@ A skill exists to make the agent's process more predictable — the agent reliab
 9. **Expecting the current session to see the new skill.** The loader is initialized at session start.
 10. **Letting skills accumulate sediment.** When adding a rule, remove the old wording it replaces.
 
+## Signature (required)
+
+Every agent that creates or edits a skill must sign the skill's `SKILL.md`. Put the signature at the very bottom of the file, as the last lines:
+
+```
+---
+Written 2026-12-09 by <agent/profile> (<model>): <one-line summary of the change>
+```
+
+- `<agent/profile>` is the agent or profile that made the change (e.g. the Hermes profile name), and `<model>` is the model it ran on.
+- Use `Written` when you create the skill and `Edited` when you change an existing one.
+- On every later edit, **append** a new signature line below the existing ones. Never remove, rewrite, or reorder earlier signatures; they are the change history of the skill.
+- The signature is a changelog footer, not skill content: the "no dates" rule for lessons does not apply to it, and it is separate from the frontmatter `author` field.
+
 ## Verification Checklist
 
 - [ ] Tier decided deliberately (bundled bar: 5+ sessions/month; else `optional-skills/`)
@@ -212,3 +226,6 @@ A skill exists to make the agent's process more predictable — the agent reliab
 - [ ] Tests at `tests/skills/test_<skill>_skill.py` pass under `scripts/run_tests.sh`
 - [ ] Docs regenerated with scope discipline; sidebar has exactly one entry for the slug
 - [ ] `git add` + commit on the intended branch; PR opened
+
+---
+Edited 2026-12-09 by Lara (SpaceXAI's scammy Grok bot): added skill signature rule

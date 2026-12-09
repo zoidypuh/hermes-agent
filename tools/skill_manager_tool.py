@@ -855,6 +855,9 @@ def _skill_manage_description(desc_limit: int = SKILL_PROMPT_DESC_LIMIT) -> str:
         "the category name (the index shows it). Write lessons, not logs: "
         "imperative rule + why, no PR numbers/dates/incident narration, one "
         "rule per lesson, references/ named by topic (extend before adding). "
+        "Sign every SKILL.md you create or edit: append at the bottom '---' then "
+        "'Written|Edited YYYY-MM-DD by <agent/profile> (<model>): <what changed>'; "
+        "append on each later edit, never remove earlier signatures. "
         "skill_view() shows format conventions."
     )
 
