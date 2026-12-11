@@ -11,6 +11,8 @@ Pure-function / config-driven; no live model calls.
 from typing import Any
 from unittest.mock import patch
 
+import pytest
+
 from agent import background_review as br
 
 
@@ -96,6 +98,31 @@ def test_routing_same_model_as_parent_is_not_routed():
     with patch("hermes_cli.config.load_config", return_value=cfg), patch("hermes_cli.config.load_config_readonly", return_value=cfg):
         rt = br._resolve_review_runtime(agent)
     assert rt["routed"] is False  # same model/provider → keep full-replay path
+
+
+@pytest.mark.parametrize("route", [
+    {"provider": "custom", "model": "local-qwen"},
+    {"provider": "auto", "model": ""},
+])
+def test_required_review_route_never_starts_parent_on_resolution_failure(route):
+    task = {**route, "require_configured_route": True}
+    with patch("hermes_cli.runtime_provider.resolve_runtime_provider", side_effect=RuntimeError("offline")), \
+         patch("run_agent.AIAgent") as constructor:
+        with pytest.raises(RuntimeError, match="Background review"):
+            br.build_cache_parity_fork(_FakeAgent(), task, max_iterations=1)
+    constructor.assert_not_called()
+
+
+@pytest.mark.parametrize("resolved", [
+    {"model": "other", "base_url": "http://local/v1"},
+    {"model": "local-qwen", "base_url": "https://unexpected.invalid/v1"},
+])
+def test_required_review_route_checks_even_when_parent_model_matches(resolved):
+    parent = _FakeAgent(provider="custom", model="local-qwen")
+    task = {"provider": "custom", "model": "local-qwen", "base_url": "http://local/v1", "require_configured_route": True}
+    with patch("hermes_cli.runtime_provider.resolve_runtime_provider", return_value=resolved):
+        with pytest.raises(RuntimeError, match="Background review skipped"):
+            br._resolve_review_runtime(parent, task)
 
 
 def test_routing_resolution_failure_falls_back_to_parent():

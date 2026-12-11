@@ -302,8 +302,7 @@ def _review_input_token_budget(
 
 
 def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
-    """Single config read -> ``(enabled, task_cfg)``. Fail-open (``enabled=True``) so a broken
-    config never silently disables reviews — but WARN so the cost is visible."""
+    """Read the automatic review policy. An unreadable policy cannot authorize a model call."""
     from agent.safe_worker_policy import safe_worker_enabled
     from gateway.session_finite import finite_turn_required
 
@@ -319,11 +318,11 @@ def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
         return is_truthy_value(task.get("enabled"), default=True), task
     except Exception:
         logger.warning(
-            "Failed to read background_review.enabled; leaving automatic "
-            "review enabled (fail-open)",
+            "Failed to read background review routing policy; skipping automatic "
+            "review",
             exc_info=True,
         )
-        return True, {}
+        return False, {}
 
 
 def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:
@@ -342,13 +341,18 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
         "max_tokens": getattr(agent, "max_tokens", None), "command": getattr(agent, "acp_command", None),
         "args": list(getattr(agent, "acp_args", []) or []), "routed": False,
     }
+    from utils import is_truthy_value
+
     task = _background_review_task_config(task_cfg)
+    require_route = is_truthy_value(task.get("require_configured_route"))
     task_provider, task_model, task_base_url, task_api_key = (
-        str(task.get(key, "")).strip() or None for key in ("provider", "model", "base_url", "api_key")
+        str(task.get(key) or "").strip() or None for key in ("provider", "model", "base_url", "api_key")
     )
-    if not (task_provider and task_provider != "auto" and task_model) or (
-        task_provider == (agent.provider or "") and task_model == (agent.model or "")  # same as parent
-    ):
+    if not (task_provider and task_provider != "auto" and task_model):
+        if require_route:
+            raise RuntimeError("Background review requires an explicit provider and model")
+        return parent
+    if not require_route and task_provider == agent.provider and task_model == agent.model:
         return parent
     try:
         from hermes_cli.runtime_provider import resolve_runtime_provider
@@ -356,6 +360,10 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
             requested=task_provider, target_model=task_model,
             explicit_api_key=task_api_key, explicit_base_url=task_base_url,
         )
+        if require_route and rp.get("model") not in (None, "", task_model):
+            raise ValueError("Review model changed during provider resolution")
+        if require_route and task_base_url and (rp.get("base_url") or "").rstrip("/") != task_base_url.rstrip("/"):
+            raise ValueError("Review endpoint changed during provider resolution")
         return {
             "provider": rp.get("provider") or task_provider, "model": rp.get("model") or task_model,
             **{key: rp.get(key) for key in ("api_key", "base_url", "api_mode", "credential_pool", "command")},
@@ -363,6 +371,8 @@ def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = Non
             "args": list(rp.get("args") or []), "routed": True,
         }
     except Exception as e:
+        if require_route:
+            raise RuntimeError(f"Background review skipped: could not resolve {task_provider}/{task_model}") from None
         _warn_review_routing_fallback(agent, task_provider, task_model, e)
         return parent
 
@@ -1371,18 +1381,6 @@ def _run_review_in_thread(
         finish_background_review_run(agent, review_run)
         return
     _set_thread_approval_callback(_bg_review_auto_deny)
-    # A client that can't carry Hermes tool calls back would spawn a fork that cannot write
-    # anything. Checked BEFORE the thread-scoped silence so the warning is not swallowed; cheap
-    # check first so the normal path never resolves the runtime twice.
-    if not _parent_can_emit_tool_calls(agent) and not _resolve_review_runtime(agent, task_cfg).get("routed"):
-        logger.warning(
-            "Background review skipped: provider %r cannot emit Hermes tool calls, "
-            "so the review fork could not write memories or skills. Set "
-            "auxiliary.background_review.{provider,model} to route the review to a normal model.",
-            getattr(agent, "provider", "?"),
-        )
-        _set_thread_approval_callback(None)
-        return
     st = _ReviewForkState()
     # The gateway's stop may close the parent's handle while the review runs: the fork records its usage through its
     # own reference on the same store, released when the fork finishes.
@@ -1392,6 +1390,14 @@ def _run_review_in_thread(
             from persistence_assembly import open_persistence
             st.store = open_persistence(parent_store.scope)
     try:
+        if not _parent_can_emit_tool_calls(agent) and not _resolve_review_runtime(agent, task_cfg).get("routed"):
+            logger.warning(
+                "Background review skipped: provider %r cannot emit Hermes tool calls, "
+                "so the review fork could not write memories or skills. Set "
+                "auxiliary.background_review.{provider,model} to route the review to a normal model.",
+                getattr(agent, "provider", "?"),
+            )
+            return
         # Silence stdout/stderr for THIS thread only: a process-global redirect would blank every
         # other thread's console for the whole review.
         # A process-global ``contextlib.redirect_stdout(devnull)`` here would also blank
