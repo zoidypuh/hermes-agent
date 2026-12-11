@@ -81,6 +81,7 @@ class GatewayTurnHygieneMixin:
                 return current
             return parsed if (parsed >= 0 if allow_zero else parsed > 0) else current
 
+        hs.protect_first_n = _knob("protect_first_n", hs.protect_first_n, int, allow_zero=True)
         hs.hard_msg_limit = _knob("hygiene_hard_message_limit", hs.hard_msg_limit, int)
         hs.timeout_seconds = _knob("hygiene_timeout_seconds", hs.timeout_seconds, float)
         hs.total_ceiling_seconds = _knob("hygiene_total_ceiling_seconds", hs.total_ceiling_seconds, float)
@@ -837,7 +838,7 @@ class GatewayTurnHygieneMixin:
         """``bound_model_input_without_hygiene`` over ``hs.hard_msg_limit``, with one INFO line when the
         cut is real. Below the limit this is the identity — no allocation, no behaviour change."""
         from gateway.run_turn import bound_model_input_without_hygiene
-        bounded = bound_model_input_without_hygiene(history, hs.hard_msg_limit)
+        bounded = bound_model_input_without_hygiene(history, hs.hard_msg_limit, hs.protect_first_n)
         if bounded is not history:
             logger.info(
                 "Session hygiene did not land for %s: bounding the model payload to %s of %s "

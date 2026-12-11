@@ -86,3 +86,119 @@ def test_a_held_guardrail_halt_reply_is_not_streamed_ahead_of_the_rewrite():
 
     assert result["turn_exit_reason"] == "guardrail_halt" and result["final_response"]
     assert [text for text in shown if text] == []
+
+
+def test_arcade_chess_persists_and_streams_only_the_acknowledged_move(tmp_path,monkeypatch):
+    from agent import arcade_chess_output
+    monkeypatch.setattr("pm.environments._payload_manifest", lambda _: None)
+    from run_agent import AIAgent
+    monkeypatch.setattr(arcade_chess_output, "_bindings", lambda: tmp_path)
+    key = "1" * 32
+    ref = "a" * 12
+    title = "e4 · Your move"
+    with FakeLLMServer(redactor_turn()) as srv:
+        agent = AIAgent(base_url=srv.base_url,api_key="sk-fake-e2e",provider="custom",model="fake-model",
+                        quiet_mode=True,skip_context_files=True,skip_memory=True,enabled_toolsets=["todo"])
+        (tmp_path/key).write_text(json.dumps({"sid":agent.session_id}))
+        (tmp_path/(key+".move-receipt")).write_text(json.dumps({"ref":ref,"text":"e5"}))
+        shown = []
+        agent.stream_delta_callback = shown.append
+        agent.interim_assistant_callback = lambda text, **_: shown.append(text)
+        message = f"{title}\n[arcade-chess {key} move {ref}]\nboard"
+        assert arcade_chess_output.action_receipt(message, message, agent.session_id) is None
+        result = agent.run_conversation(message,persist_user_message=title)
+        assert result["final_response"] == "e5"
+        assert not result.get("pre_transform_response")
+        assert not any(shown)
+        assert RAW not in str(result["final_response"])
+
+
+def test_arcade_chess_model_picks_without_tool_call(tmp_path, monkeypatch):
+    import subprocess
+    from types import SimpleNamespace
+    from agent import arcade_chess_output
+    from run_agent import AIAgent
+
+    monkeypatch.setattr("pm.environments._payload_manifest", lambda _: None)
+    monkeypatch.setattr(arcade_chess_output, "_bindings", lambda: tmp_path)
+    key, ref = "1" * 32, "a" * 12
+    title = "e4 · Your move"
+    calls = []
+
+    def play(args, *, env, **kwargs):
+        assert args[1:] == ["move", ref, "c7c5"]
+        assert env["HERMES_SESSION_ID"] == agent.session_id
+        calls.append(args[3])
+        (tmp_path/(key+".move-receipt")).write_text(json.dumps({"ref": ref, "text": "c5"}))
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(arcade_chess_output, "subprocess", SimpleNamespace(run=play, TimeoutExpired=subprocess.TimeoutExpired))
+    with FakeLLMServer([Text("ready"), ToolCall("todo", {"todos": []}), Text('{"uci":"c7c5"}')]) as srv:
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+        (tmp_path/key).write_text(json.dumps({"sid": agent.session_id}))
+        moves = ["e7e5", "c7c5"]
+        (tmp_path/(key+".move")).write_text(json.dumps({"ref": ref, "legal_moves": moves}))
+        message = f"{title}\n[arcade-chess {key} move {ref}]\nCHESS_PICK_V1\nchoose a legal move"
+        choice = arcade_chess_output.action_receipt(message, title, agent.session_id)
+        for bad in ('{"uci":"a1a8"}', 'Maybe c7c5', '{"uci":"c7c5","other":"e7e5"}'):
+            assert choice(bad) == "Move not submitted."
+        assert calls == []
+        shown = []
+        agent.stream_delta_callback = shown.append
+        prior = agent.run_conversation("Ready to play?")
+        shown.clear()
+        result = agent.run_conversation(message, conversation_history=prior["messages"], persist_user_message=title)
+        chat, move, retry = srv.main_requests()
+        assert chat["tools"] == move["tools"] == retry["tools"]
+        assert chat["messages"] == move["messages"][:len(chat["messages"])]
+        assert move["messages"][:-1] == retry["messages"][:-1]
+        assert "response_format" not in move and "response_format" not in retry
+        assert all(m["role"] != "tool" for m in retry["messages"])
+        assert result["final_response"] == choice('{"uci":"c7c5"}') == "c5"
+        assert calls == ["c7c5"] and not any(shown)
+
+
+def test_arcade_speech_uses_the_current_ref_and_only_returns_receipted_words(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from agent import arcade_chess_output as chess
+    from run_agent import AIAgent
+
+    monkeypatch.setattr(chess, "_bindings", lambda: tmp_path)
+    key, ref, title = "2" * 32, "b" * 12, "Second half"
+    line = "I heard both halves."
+    sent = []
+    def play(args, *, env, **kwargs):
+        assert args[1:] == ["say", ref, line] and env["HERMES_SESSION_ID"] == agent.session_id
+        sent.append(args[-1])
+        (tmp_path/(key+".say-receipt")).write_text(json.dumps({"ref":ref,"text":line}))
+        return SimpleNamespace(returncode=0)
+    monkeypatch.setattr(chess, "subprocess", SimpleNamespace(run=play,TimeoutExpired=TimeoutError))
+    with FakeLLMServer([Text(json.dumps({"speech":line}))]) as srv:
+        agent = AIAgent(base_url=srv.base_url,api_key="sk-fake-e2e",provider="custom",model="fake-model",
+                        quiet_mode=True,skip_context_files=True,skip_memory=True,enabled_toolsets=["todo"])
+        (tmp_path/key).write_text(json.dumps({"sid":agent.session_id}))
+        message = f"{title}\n[arcade-chess {key} say {ref}]\nCHESS_SPEAK_V1\nReturn your spoken words."
+        choice=chess.action_receipt(message,title,agent.session_id)
+        assert choice('{"speech":""}') == "Voice reply not sent." and sent == []
+        result=agent.run_conversation(message,persist_user_message=title)
+        assert result["final_response"] == choice(None) == line and sent == [line]
+        [request] = srv.main_requests()
+        assert request["tools"] and "response_format" not in request
+
+
+def test_superseded_chess_position_cannot_run_tools(tmp_path, monkeypatch):
+    from agent import arcade_chess_output
+    from run_agent import AIAgent
+
+    monkeypatch.setattr(arcade_chess_output, "_bindings", lambda: tmp_path)
+    key, ref, title = "3" * 32, "c" * 12, "Your move"
+    with FakeLLMServer([ToolCall("todo", {"todos": []})]) as srv:
+        agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model",
+                        quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
+        (tmp_path / key).write_text(json.dumps({"sid": agent.session_id}))
+        message = f"{title}\n[arcade-chess {key} move {ref}]\nCHESS_PICK_V1\nReturn a move."
+        result = agent.run_conversation(message, persist_user_message=title)
+        assert result["final_response"] == "Chess position changed."
+        assert len(srv.main_requests()) == 1
+        assert not any(row.get("role") == "tool" for row in result["messages"])

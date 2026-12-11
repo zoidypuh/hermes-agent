@@ -1181,6 +1181,40 @@ def test_bound_model_input_without_hygiene_is_deterministic_and_fail_closed():
     assert bound_model_input_without_hygiene(rows, len(rows) + 5) is rows
 
 
+def test_over_limit_appends_to_stable_protected_prefix_and_summary():
+    from gateway.run_turn import bound_model_input_without_hygiene as bound
+
+    rows = [{"role": "system", "content": "system"}] + [
+        {"role": "user", "content": str(i)} for i in range(64)
+    ]
+    rows[6] = {"role": "user", "_compressed_summary": True, "content": "handoff"}
+    first = bound(rows[:42], 40, 3)
+    assert first[:5] == [*rows[:4], rows[6]]
+    for n in range(43, 50):
+        current = bound(rows[:n], 40, 3)
+        assert current == first + rows[42:n]
+        assert len(current) <= 40
+
+
+def test_latest_handoff_on_the_cut_boundary_survives_an_earlier_summary():
+    from gateway.run_turn import bound_model_input_without_hygiene as bound
+
+    rows = [{"role": "user", "content": str(i)} for i in range(43)]
+    rows[4]["_compressed_summary"] = rows[12]["_compressed_summary"] = True
+    result = bound(rows, 40, 3)
+    assert result == rows[:3] + rows[12:]
+
+
+def test_protected_head_and_tail_never_split_tool_results():
+    from gateway.run_turn import bound_model_input_without_hygiene as bound
+
+    group = [{"role": "assistant", "tool_calls": [{"id": "a"}, {"id": "b"}]},
+             {"role": "tool", "tool_call_id": "a"}, {"role": "tool", "tool_call_id": "b"}]
+    rows = [{"role": "system"}, *group] + [{"role": "user", "content": str(i)} for i in range(40)]
+    assert bound(rows, 16, 2)[:4] == rows[:4]
+    assert bound(rows, 3, 1) == [rows[0], *rows[-2:]]
+
+
 @pytest.mark.asyncio
 async def test_hygiene_miss_bounds_the_model_payload(monkeypatch, tmp_path):
     """Turn-hold expiry without a landed summary must not feed the model the whole transcript

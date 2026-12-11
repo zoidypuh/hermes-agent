@@ -1705,7 +1705,9 @@ def _run_conversation_turn(
     # by the transforms live now (a plugin reload mid-turn cannot drop them before the final). Set
     # before any exit, so an early one never reads the previous turn's hold.
     agent._held_transforms = held_stream_transforms()
-    agent._hold_stream = bool(agent._held_transforms)
+    from agent.arcade_chess_output import action_receipt
+    agent._arcade_action_receipt = action_receipt(user_message, persist_user_message, agent.session_id)
+    agent._hold_stream = bool(agent._held_transforms or agent._arcade_action_receipt)
 
     # Per-turn setup: build_turn_context mutates ``agent`` and returns the locals the loop reads.
     try:

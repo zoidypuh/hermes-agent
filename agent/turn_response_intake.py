@@ -201,6 +201,18 @@ def normalize_model_response(
     from hermes_cli.observability.shared_metrics_harness import record_reply_content
     record_reply_content(agent, response, assistant_message)
 
+    # Chess shares the ordinary tool preamble, but only a validated seat action may run.
+    from agent.arcade_chess_output import ChessChoice
+    choice = vars(agent).get("_arcade_action_receipt")
+    if isinstance(choice, ChessChoice) and (assistant_message.tool_calls or choice.parse(assistant_message.content) is None):
+        if not choice.retried:
+            choice.retried = True
+            agent._empty_response_retry_hint = f'Return only the requested JSON object with the single key "{choice.field}". Do not call a tool.'
+            return _verdict("continue")
+        assistant_message.tool_calls = []
+        assistant_message.content = choice.failure
+        finish_reason = assistant_message.finish_reason = "stop"
+
     content = assistant_message.content
     if content and not agent.quiet_mode:
         if agent.verbose_logging:

@@ -541,6 +541,12 @@ def apply_llm_output_transform(
     if isinstance(recorded, tuple) and len(recorded) == 3 and recorded[0] == turn_id:
         _, transformed, pre_transform = recorded
         return final_response, transformed, pre_transform
+    receipt = vars(agent).get("_arcade_action_receipt")
+    if callable(receipt):
+        # Model prose can include unmarked deliberation or claim an action the tool never ran.
+        # A chess surface renders the action's own acknowledgement, including on a missed action.
+        agent._llm_output_transform = (turn_id, True, None)
+        return receipt(final_response), True, None
     if not final_response:
         return final_response, False, None
     if platform is None:
