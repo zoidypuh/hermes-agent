@@ -80,12 +80,31 @@ class UnavailableChoice(ChessChoice):
 class MoveChoice(ChessChoice):
     kind, field, failure = "move", "uci", "Move not submitted."
 
-    def __init__(self, binding, ref, session_id, legal_moves):
+    def __init__(self, binding, ref, session_id, legal_moves, legal_san=None):
         super().__init__(binding, ref, session_id)
-        self.legal_moves = legal_moves
+        self.legal_moves = set(legal_moves)
+        self.legal_san = legal_san if isinstance(legal_san, dict) else {}
 
-    def valid(self, value):
-        return isinstance(value, str) and value in self.legal_moves
+    def parse(self, text):
+        if not isinstance(text, str):
+            return None
+        token = text.strip()
+        if token.startswith("{"):
+            try:
+                obj = json.loads(token)
+            except ValueError:
+                return None
+            if not isinstance(obj, dict) or set(obj) != {"uci"} or not isinstance(obj["uci"], str):
+                return None
+            token = obj["uci"]
+        if token in self.legal_moves:
+            return token
+        # Only the board can name a SAN for this exact revision. A missing check
+        # suffix is harmless when the resulting move still has a single meaning.
+        candidates = (token,) if token.endswith(("+", "#")) else (token, token + "+", token + "#")
+        matches = {uci for san in candidates if isinstance(uci := self.legal_san.get(san), str)
+                   and uci in self.legal_moves}
+        return matches.pop() if len(matches) == 1 else None
 
 
 class SpeechChoice(ChessChoice):
@@ -122,7 +141,7 @@ def action_receipt(user_message, display_text, session_id):
             moves = row["legal_moves"]
             if row["ref"] == ref and isinstance(moves, list) and moves and all(
                     isinstance(m, str) and re.fullmatch(r"[a-h][1-8][a-h][1-8][qrbn]?", m) for m in moves):
-                return MoveChoice(binding, ref, session_id, moves)
+                return MoveChoice(binding, ref, session_id, moves, row.get("legal_san"))
         except (OSError, ValueError, KeyError):
             pass
         return UnavailableChoice("Chess position changed.")

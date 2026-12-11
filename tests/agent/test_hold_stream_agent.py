@@ -113,7 +113,8 @@ def test_arcade_chess_persists_and_streams_only_the_acknowledged_move(tmp_path,m
         assert RAW not in str(result["final_response"])
 
 
-def test_arcade_chess_model_picks_without_tool_call(tmp_path, monkeypatch):
+@pytest.mark.parametrize("reply", ['{"uci":"c7c5"}', "c5"])
+def test_arcade_chess_model_picks_without_tool_call(tmp_path, monkeypatch, reply):
     import subprocess
     from types import SimpleNamespace
     from agent import arcade_chess_output
@@ -133,12 +134,12 @@ def test_arcade_chess_model_picks_without_tool_call(tmp_path, monkeypatch):
         return SimpleNamespace(returncode=0)
 
     monkeypatch.setattr(arcade_chess_output, "subprocess", SimpleNamespace(run=play, TimeoutExpired=subprocess.TimeoutExpired))
-    with FakeLLMServer([Text("ready"), ToolCall("todo", {"todos": []}), Text('{"uci":"c7c5"}')]) as srv:
+    with FakeLLMServer([Text("ready"), ToolCall("todo", {"todos": []}), Text(reply)]) as srv:
         agent = AIAgent(base_url=srv.base_url, api_key="sk-fake-e2e", provider="custom", model="fake-model",
                         quiet_mode=True, skip_context_files=True, skip_memory=True, enabled_toolsets=["todo"])
         (tmp_path/key).write_text(json.dumps({"sid": agent.session_id}))
         moves = ["e7e5", "c7c5"]
-        (tmp_path/(key+".move")).write_text(json.dumps({"ref": ref, "legal_moves": moves}))
+        (tmp_path/(key+".move")).write_text(json.dumps({"ref": ref, "legal_moves": moves, "legal_san": {"c5": "c7c5"}}))
         message = f"{title}\n[arcade-chess {key} move {ref}]\nCHESS_PICK_V1\nchoose a legal move"
         choice = arcade_chess_output.action_receipt(message, title, agent.session_id)
         for bad in ('{"uci":"a1a8"}', 'Maybe c7c5', '{"uci":"c7c5","other":"e7e5"}'):
@@ -157,6 +158,28 @@ def test_arcade_chess_model_picks_without_tool_call(tmp_path, monkeypatch):
         assert all(m["role"] != "tool" for m in retry["messages"])
         assert result["final_response"] == choice('{"uci":"c7c5"}') == "c5"
         assert calls == ["c7c5"] and not any(shown)
+
+
+def test_arcade_move_notation_matches_only_the_bound_legal_move(tmp_path, monkeypatch):
+    from agent import arcade_chess_output as chess
+    import json
+
+    monkeypatch.setattr(chess, "_bindings", lambda: tmp_path)
+    key, ref = "7" * 32, "a" * 12
+    (tmp_path / key).write_text(json.dumps({"sid": "kira-test"}))
+    moves = {"Nc6": "b8c6", "O-O": "e8g8", "a8=Q+": "a7a8q",
+             "Nbc3": "b1c3", "Ndc3": "d1c3", "Qa4": "not-legal"}
+    allowed = list(moves.values())[:-1]
+    (tmp_path / (key + ".move")).write_text(json.dumps({
+        "ref": ref, "legal_moves": allowed, "legal_san": moves,
+    }))
+    message = f"Your move\n[arcade-chess {key} move {ref}]\nCHESS_PICK_V1\nChoose a move."
+    choice = chess.action_receipt(message, "Your move", "kira-test")
+    for text, uci in [(' Nc6 ', 'b8c6'), ('b8c6', 'b8c6'), ('{"uci":"Nc6"}', 'b8c6'),
+                      ('O-O', 'e8g8'), ('a8=Q', 'a7a8q'), ('Nbc3', 'b1c3')]:
+        assert choice.parse(text) == uci
+    for text in ('Nc3', 'Qa4', 'Nc6+', 'play Nc6', 'Nc6 or O-O', '{"uci":null}', '{"uci":"Nc6","x":1}'):
+        assert choice.parse(text) is None
 
 
 def test_arcade_speech_uses_the_current_ref_and_only_returns_receipted_words(tmp_path, monkeypatch):
