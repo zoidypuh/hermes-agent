@@ -344,6 +344,11 @@ def _base_kwargs(model: str, sanitized: list, tools: Any, params: dict, profile:
 
 def _finish_kwargs(api_kwargs: dict[str, Any], sanitized: list, params: dict, *, supports_prompt_cache_key: bool) -> dict[str, Any]:
     """Tail shared by both build paths: content-addressed prompt_cache_key, then return."""
+    if not supports_prompt_cache_key and params.get("base_url"):
+        from hermes_cli.config_providers import get_custom_provider_model_capability
+        supports_prompt_cache_key = get_custom_provider_model_capability(
+            api_kwargs["model"], params["base_url"], "supports_prompt_cache_key", include_route_default=True,
+        ) is True
     _add_prompt_cache_key(
         api_kwargs, messages=sanitized, tools=api_kwargs.get("tools"), supports_prompt_cache_key=supports_prompt_cache_key,
         session_id=params.get("session_id"), cache_scope_id=params.get("cache_scope_id"),

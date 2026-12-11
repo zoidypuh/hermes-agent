@@ -60,3 +60,20 @@ def test_unconfigured_provider_sends_no_session_header():
             headers = build_api_kwargs(agent, _MSGS).get("extra_headers") or {}
             assert _HEADER not in headers and "x-opencode-session" not in headers
         assert _HEADER not in _aux_headers("sess-A")
+
+
+def test_cache_key_is_scoped_to_the_configured_custom_route_and_conversation():
+    entry = {"name": "local", "base_url": _BASE, "capabilities": {"supports_prompt_cache_key": True}}
+    system = {"role": "system", "content": "Synthetic game instructions"}
+    def request(session, text):
+        return build_api_kwargs(_agent(session), [system, {"role": "user", "content": text}])
+
+    with patch("hermes_cli.config.get_compatible_custom_providers", return_value=[entry]):
+        key = request("game-A", "chat")["prompt_cache_key"]
+        assert key == request("game-A", "different first move")["prompt_cache_key"]
+        assert key != request("game-B", "chat")["prompt_cache_key"]
+        entry["models"] = {"claude-3-5-sonnet": {"supports_prompt_cache_key": False}}
+        assert "prompt_cache_key" not in request("game-A", "chat")
+        entry.pop("models")
+        entry["base_url"] += "/another-route"
+        assert "prompt_cache_key" not in request("game-A", "chat")

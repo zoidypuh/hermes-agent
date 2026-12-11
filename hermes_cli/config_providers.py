@@ -298,7 +298,7 @@ def _custom_provider_entry_to_provider_config(
     for field in (
         "name", "api_key", "key_env", "key_cmd", "models", "models_discovered", "context_length",
         "rate_limit_delay", "discover_models", "extra_body", "extra_headers",
-        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider"):
+        "session_affinity_header", "ssl_ca_cert", "ssl_verify", "catalog_provider", "capabilities"):
         if field in normalized:
             provider_entry[field] = normalized[field]
     if "model" in normalized:
@@ -583,7 +583,7 @@ def get_custom_provider_model_capability(
     base_url: str,
     capability: str,
     custom_providers: Optional[list[dict[str, Any]]] = None,
-    config: Optional[dict[str, Any]] = None) -> Optional[bool]:
+    config: Optional[dict[str, Any]] = None, *, include_route_default: bool = False) -> Optional[bool]:
     """Explicit boolean capability for one custom-provider model, or ``None``. Scoped to the
     normalized route + exact runtime model id so aliases can declare capabilities."""
     from hermes_cli.config import get_compatible_custom_providers, load_config_readonly
@@ -603,6 +603,12 @@ def get_custom_provider_model_capability(
         value = model_cfg.get(capability)
         if isinstance(value, bool):
             return value
+    if include_route_default:
+        for entry in _entries_for_route(base_url, custom_providers, config):
+            capabilities = entry.get("capabilities")
+            value = capabilities.get(capability) if isinstance(capabilities, dict) else None
+            if isinstance(value, bool):
+                return value
     return None
 
 
