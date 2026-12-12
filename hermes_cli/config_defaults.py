@@ -121,12 +121,11 @@ DEFAULT_CONFIG = {
         # SDK also retries (max_retries=2). Set 1 for fast failover to fallbacks; raise for longer hiccups.
         "api_max_retries": 3,
         "codex_request_compression": True,  # zstd to official Codex; a bare-400 frame resends as JSON
-        # Once api_max_retries AND the fallback chain are spent on a transient outage (5xx,
-        # overloaded/529, connect/read timeouts) with nothing delivered yet, wait and retry this many
-        # more cycles (jittered 15/30/60/60/60s; a provider Retry-After wins up to 120s) with a
-        # visible "retrying automatically" countdown instead of ending the turn. Esc/interrupt stops
-        # the wait; auth/format/billing/policy errors never enter. 0 disables.
+        # After retries and fallbacks, recover transient outages only before any delivery.
+        # Esc cancels the countdown (jittered 15/30/60/60/60s or Retry-After up to 120s).
+        # Auth/format/billing/policy errors never enter. 0 disables.
         "auto_recovery_cycles": 5,
+        "ninfer_gpu_wait": {},  # Opt in with controller_url and/or comfy_urls.
         # Seconds the Codex/Responses stream may keep reading after its terminal frame so the relay
         # finalizer can run. Relays that never close the SSE socket after response.completed would
         # otherwise wedge the turn until the idle watchdog discards the already-billed response

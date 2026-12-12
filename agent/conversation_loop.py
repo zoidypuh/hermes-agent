@@ -18,6 +18,7 @@ from typing import Any, Dict, List, Optional
 from agent.agent_runtime_helpers_placeholders import hidden_interrupt_placeholder_row
 from agent.codex_responses_adapter import _summarize_user_message_for_log, extract_developer_prompt
 from agent.fast_mode import begin_turn as begin_fast_mode_turn
+from agent.gpu_wait import wait_for_gpu
 from agent.message_metadata import append_message, without_persistence_fields
 from agent.message_sanitization import _repair_tool_call_arguments, _sanitize_surrogates
 from agent.model_metadata import MINIMUM_CONTEXT_LENGTH, _estimate_tools_tokens_rough
@@ -1588,10 +1589,12 @@ def _run_phase(fn, agent, state: _LoopState, **extra):
 
 
 def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
-    """One API call with its retry/recovery loop (guard → build → call → check, error handlers).
-
-    Returns a turn result dict when a phase ends the turn, else None once the loop is left
-    (success, a restart armed on ``s._retry``, interrupt, or retries exhausted)."""
+    """Wait for admission, then run one API call with recovery. Only terminal exits return a result."""
+    gpu = _run_phase(wait_for_gpu, agent, s, api_error=None)
+    if gpu.action in ("return", "break"):
+        return gpu.result
+    s.api_start_time = time.time()
+    _run_phase(announce_api_call, agent, s)
     while s.retry_count < s.max_retries:
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
@@ -1778,9 +1781,8 @@ def _run_conversation_turn(
             break
         if _pg.action == "continue":
             continue
-        _run_phase(announce_api_call, agent, s)
 
-        s.api_start_time, s.retry_count, s.max_retries = time.time(), 0, agent._api_max_retries
+        s.retry_count, s.max_retries = 0, agent._api_max_retries
         s._retry, s.finish_reason, s.response, s.api_kwargs = TurnRetryState(), "stop", None, None
         s.api_request_id = agent._current_api_request_id = f"{s.turn_id}:api:{s.api_call_count}"
 

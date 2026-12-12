@@ -17,6 +17,7 @@ from typing import Any, Dict, Optional
 
 from agent.api_error_summary import is_provider_stream_parse_error
 from agent.error_classifier import RETRYABLE_CLIENT_REASONS, FailoverReason, classify_api_error
+from agent.gpu_wait import wait_for_gpu
 from agent.route_verdicts import route_visit
 from agent.turn_overflow import recover_from_overflow
 from agent.turn_failure_copy import _NONRETRYABLE_LABELS
@@ -147,6 +148,15 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+
+    # A load can race the queue preflight. Park before rotating credentials or
+    # charging a retry, but only while a read-only probe confirms contention.
+    gpu = wait_for_gpu(
+        agent, _retry=_retry, messages=messages, conversation_history=conversation_history,
+        api_call_count=api_call_count, api_error=api_error,
+    )
+    if gpu.action != "fallthrough":
+        return _verdict(gpu.action, gpu.result)
 
     _recovered, recovered_with_pool = recover_after_classification(
         agent, api_error, classified, _retry, status_code=status_code, error_context=error_context,

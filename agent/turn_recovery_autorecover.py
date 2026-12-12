@@ -61,8 +61,12 @@ def ladder_eligible(agent: Any, classified: Any) -> bool:
     return not agent._has_content_after_think_block(streamed)
 
 
+def stop_hint(agent: Any) -> str:
+    return _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+
+
 def ladder_notice(agent: Any, *, wait_s: float, cycle: int, total: int) -> str:
-    hint = _STOP_HINTS.get(str(getattr(agent, "platform", "") or "").lower(), _DEFAULT_STOP_HINT)
+    hint = stop_hint(agent)
     text = f"⏳ Provider temporarily unavailable — retrying automatically in {wait_s:.0f}s (cycle {cycle}/{total})"
     return f"{text}; {hint}" if hint else text
 

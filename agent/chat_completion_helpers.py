@@ -37,6 +37,7 @@ from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
 from agent.fast_mode import effective_request_overrides
+from agent.gpu_wait import gpu_refusal
 from agent.turn_context import substitute_api_content
 from agent.gemini_urls import is_native_gemini_base_url
 # Never fingerprint a remote endpoint: Ollama-compat routes misidentify and 401 without a key (#89863).
@@ -3550,7 +3551,8 @@ class _StreamingCall(StreamingWaitMonitor):
             else:
                 from agent.stream_diag import buffer_connect_exhausted_notice
                 buffer_connect_exhausted_notice(self.agent, e, attempts=max_retries + 1, base_url=self.agent.base_url)
-        else:
+        elif not gpu_refusal(self.agent, e):
+            # An explicit GPU refusal needs the main loop's wait, not another inference request.
             self._maybe_disable_streaming(e)
             logger.exception("Streaming failed before delivery: %s", e)
             if self._unmask_server_error_with_nonstreaming(e):
@@ -3562,12 +3564,9 @@ class _StreamingCall(StreamingWaitMonitor):
     def _unmask_server_error_with_nonstreaming(self, e: Exception) -> bool:
         """One non-streaming re-issue when a 5xx killed the stream before any delta.
 
-        Some gateways validate the request only on their non-streaming path and crash
-        opaquely ("500 something went wrong") when streaming — the real 4xx, with its
-        actionable message, never reaches the user through stream retries. One
-        non-streaming probe per 60s window (timestamped on the agent: each outer retry
-        builds a fresh _StreamingCall, so an instance flag would re-probe every attempt)
-        surfaces it: on success the response is delivered for this turn WITHOUT latching
+        Some gateways return an opaque streaming 500 but a useful non-streaming 4xx.
+        Probe once per 60s window, timestamped on the agent because each outer retry
+        builds a fresh _StreamingCall. Deliver a successful probe for this turn WITHOUT latching
         non-streaming (a transient gateway 500 must not permanently disable streaming);
         on a probe 4xx that error REPLACES the opaque 5xx; any other probe failure keeps
         the original error. The successful delivery is bracketed by its own stream
