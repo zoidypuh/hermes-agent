@@ -1452,6 +1452,20 @@ A rate limit that names its reset (`Retry-After` or a `retry_after` body field) 
 
 `agent.auto_recovery_cycles` is the safety net *after* both the retries and the fallback chain are spent. When the failure is a transient outage (HTTP 5xx, an `overloaded`/529 response, a connect or read timeout) and no answer text has reached you yet, Hermes does not end the turn with "API failed after N retries" — it waits and tries again, up to this many cycles (default `5`), with a jittered 15/30/60/60/60 s schedule. A provider `Retry-After` header wins over the schedule (honoured up to 120 s). Every surface shows the same line while it waits — `⏳ Provider temporarily unavailable — retrying automatically in 30s (cycle 2/5); press Esc to stop` on the CLI/TUI/Desktop, a status bubble on messaging platforms (`send /stop to cancel`), a `hermes.status` SSE event on the API server, and a log line for cron jobs. Pressing Esc (or `/stop`) cancels the wait immediately. Fallback still comes first: with a fallback chain configured, exhaustion moves to the next provider as before, and the ladder only engages once the chain has nothing left. Authentication, billing, request-format, entitlement, content-policy and account-policy errors never enter the ladder. Set `0` to disable it.
 
+**Sharing a GPU with ComfyUI.** For the `ninfer` model you can let Hermes wait before sending a turn request. Set the base URLs of your local services in the profile's `config.yaml`. Leave `ninfer_gpu_wait` empty to disable these checks (the default).
+
+```yaml
+agent:
+  ninfer_gpu_wait:
+    controller_url: http://127.0.0.1:8092
+    comfy_urls:
+      - http://127.0.0.1:8188
+```
+
+Hermes reads the queue count from each ComfyUI `GET /prompt`. When those queues are empty it checks the nInfer controller's `GET /status` and, for an unloaded model with automatic loading enabled, `GET /plan`. Use the controller URL even if chat traffic goes through a proxy. Either service can be omitted. These checks send no chat content and never unload models or cancel jobs.
+
+While a queue, GPU reservation, load, cooldown or memory check blocks the request, Hermes checks again every five seconds without spending API retries. A GPU-related 503 during startup can enter the same wait, including one wrapped by CLIProxy. The turn resumes automatically when the block clears. Press Esc or send `/stop` to cancel. There is no wait limit while a check keeps reporting contention. Unreachable or malformed status endpoints do not block requests on their own. Other models and unrelated failures keep their usual retry behavior.
+
 ## Wall-Clock Run Budget
 
 Separate from the iteration budget, you can give each conversation run an optional **wall-clock** budget. This is designed for one-shot and eval-harness invocations that run under a hard external ceiling (e.g. a 900-second per-task limit): without it, a run can time out with the work essentially done — one generation short of emitting the final answer, or stuck in a single hung provider call.
