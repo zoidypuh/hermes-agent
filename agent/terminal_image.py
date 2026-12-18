@@ -2,11 +2,12 @@
 
 One home for the escape-level work so the pet mascot and inline images share it. Protocols
 in fidelity order: ``kitty`` (kitty, Ghostty, WezTerm), ``iterm`` (iTerm2, WezTerm),
-``sixel`` (xterm -ti vt340, foot, mlterm, …), ``unicode`` (24-bit half-blocks).
+``sixel`` (Windows Terminal >= 1.22, xterm -ti vt340, foot, mlterm, …), ``unicode`` (24-bit half-blocks).
 
 Inline images (:func:`render_inline_image`) use kitty Unicode placeholders and half-blocks, whose
 cells a line-based renderer can measure, plus iTerm2 images for a painter that reserves blank rows
-and draws over them (the classic CLI; Ink can't). Sixel terminals get half-blocks. PIL is
+and draws over them, and sixel images the same way for sixel terminals (classic CLI only; Ink
+can't). On ``auto`` sixel terminals still get half-blocks. PIL is
 imported lazily; a missing Pillow or an unreadable file yields ``None``.
 """
 
@@ -17,6 +18,7 @@ import io
 import logging
 import os
 import re
+import sys
 import warnings
 import zlib
 from dataclasses import dataclass, field
@@ -287,7 +289,7 @@ def encode_unicode(image, *, target_cols: int) -> str:
 # ── Inline images ────────────────────────────────────────────────────────────
 
 # Names accepted by ``display.inline_images``.
-_INLINE_IMAGE_MODES = ("auto", "kitty", "iterm", "unicode", "off")
+_INLINE_IMAGE_MODES = ("auto", "kitty", "iterm", "sixel", "unicode", "off")
 # The image files Pillow decodes: what the CLI and the TUI both draw (attachments and tool images).
 _RENDERABLE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".ico"})
 
@@ -307,13 +309,14 @@ _MAX_DECODE_PIXELS = 40_000_000
 def resolve_inline_mode(
     configured: Any, *, graphics: bool = True, overlays: bool = False, detected: str | None = None
 ) -> str:
-    """Effective ``kitty``/``iterm``/``unicode``/``off`` for ``display.inline_images``.
+    """Effective ``kitty``/``iterm``/``sixel``/``unicode``/``off`` for ``display.inline_images``.
 
     ``graphics`` says the painter owns a real terminal it can send escapes to; ``overlays`` that
     it can reserve blank rows and paint a cell-pinned image over them (the classic CLI's
     scrollback can, Ink's re-laid-out frame can't). ``auto`` picks kitty placeholders where they
     paint (kitty, Ghostty), then iTerm2 images over reserved rows where the painter allows it
-    (iTerm2, WezTerm, Konsole), else half-blocks. tmux and GNU screen swallow both transmits,
+    (iTerm2, WezTerm, Konsole), else half-blocks. ``sixel`` is opt-in only (Windows Terminal,
+    foot, …): ``auto`` never picks it. tmux and GNU screen swallow both transmits,
     so ``auto`` stays on half-blocks there. Pinning a protocol opts in: the classic CLI wraps its
     transmits for tmux's ``allow-passthrough on``; the TUI and GNU screen send them unwrapped.
 
@@ -324,13 +327,13 @@ def resolve_inline_mode(
         return "off"
     mode = "auto" if configured in (None, True) else str(configured).strip().lower()
     mode = mode if mode in _INLINE_IMAGE_MODES else "auto"
-    if mode == "iterm" and not overlays:
+    if mode in ("iterm", "sixel") and not overlays:
         mode = "auto"
     if mode == "off":
         return "off"
     if mode == "unicode" or not graphics:
         return "unicode"
-    if mode in ("kitty", "iterm"):
+    if mode in ("kitty", "iterm", "sixel"):
         return mode
     if detected is not None:
         return "kitty" if detected == "kitty" else "unicode"
@@ -421,6 +424,46 @@ def _grid_for(width: int, height: int, *, max_cols: int, max_rows: int) -> tuple
     return cols, rows
 
 
+def terminal_cell_pixels() -> tuple[int, int] | None:
+    """``(width, height)`` of one terminal cell in pixels from the tty's window size, or ``None``.
+
+    tmux reports its clients' cell size on the pane tty (Windows Terminal on this box: 16×32).
+    """
+    try:
+        import fcntl
+        import struct
+        import termios
+    except ImportError:  # Windows: no fcntl
+        return None
+    for stream in (sys.stdout, sys.__stdout__):
+        if stream is None:
+            continue
+        try:
+            fd = stream.fileno()
+            rows, cols, xp, yp = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+        except (AttributeError, OSError, ValueError):
+            continue
+        if rows > 0 and cols > 0 and xp > 0 and yp > 0:
+            return max(1, xp // cols), max(1, yp // rows)
+    return None
+
+
+def fit_sixel_pixels(image, cols: int, rows: int):
+    """Scale *image* so it fills its ``cols``×``rows`` cell box in real pixels, aspect kept.
+
+    Sixel is drawn in device pixels, so a preview decoded for the nominal 8×16 cell would come
+    out half size on a 16×32 cell (Windows Terminal here) and could spill past the reserved rows
+    on a smaller one. The cell size comes from the tty; without it, the nominal cell is assumed.
+    """
+    from PIL import Image
+
+    cw, ch = terminal_cell_pixels() or (CELL_W, CELL_H)
+    box_w, box_h = max(1, cols * cw), max(1, rows * ch)
+    scale = min(box_w / max(1, image.width), box_h / max(1, image.height))
+    size = (max(1, round(image.width * scale)), max(1, round(image.height * scale)))
+    return image if size == image.size else image.resize(size, Image.LANCZOS)
+
+
 def _decode_preview(source: Path, *, max_cols: int, max_rows: int):
     """``(image, cols, rows)``: *source* decoded no larger than its preview needs, upright, RGBA.
 
@@ -452,12 +495,13 @@ def _decode_preview(source: Path, *, max_cols: int, max_rows: int):
 
 
 def render_inline_image(path: str | Path, *, mode: str, max_cols: int, max_rows: int) -> InlineImage | None:
-    """Lay out the image at *path* for *mode* (``kitty``/``iterm``/``unicode``); ``None`` when it can't be shown.
+    """Lay out the image at *path* for *mode* (``kitty``/``iterm``/``sixel``/``unicode``); ``None`` when it can't be shown.
 
     ``iterm`` returns a ``transmit`` pinned to exactly ``cols``×``rows`` cells for a painter that
-    reserved those rows; it draws at the cursor and owns no text cells.
+    reserved those rows; it draws at the cursor and owns no text cells. ``sixel`` returns a
+    ``transmit`` whose pixels fill that same ``cols``×``rows`` cell box (see :func:`fit_sixel_pixels`).
     """
-    if mode not in ("kitty", "iterm", "unicode") or max_cols < 1 or max_rows < 1:
+    if mode not in ("kitty", "iterm", "sixel", "unicode") or max_cols < 1 or max_rows < 1:
         return None
     try:
         source = Path(path)
@@ -466,6 +510,8 @@ def render_inline_image(path: str | Path, *, mode: str, max_cols: int, max_rows:
             return InlineImage(mode=mode, cols=cols, rows=rows, cells=downscale_cells(image, target_cols=cols, rows=rows))
         if mode == "iterm":
             return InlineImage(mode=mode, cols=cols, rows=rows, transmit=encode_iterm(image, cols=cols, rows=rows))
+        if mode == "sixel":
+            return InlineImage(mode=mode, cols=cols, rows=rows, transmit=encode_sixel(fit_sixel_pixels(image, cols, rows)))
         image_id = _image_id(source, cols, rows)
         return InlineImage(
             mode=mode, cols=cols, rows=rows, color=kitty_color_hex(image_id),

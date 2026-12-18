@@ -11,6 +11,9 @@ from agent.terminal_image import render_inline_image, resolve_inline_mode, tool_
 
 PIL = pytest.importorskip("PIL.Image")
 
+E = chr(27)
+BS = chr(92)
+
 
 def _png(path, size=(400, 200), color=(200, 30, 60, 255)):
     PIL.new("RGBA", size, color).save(path)
@@ -258,3 +261,45 @@ def test_decompression_bomb_warning_is_a_refusal(tmp_path, monkeypatch):
     path = _png(tmp_path / "bomb.png", (400, 400))
     monkeypatch.setattr(PIL, "MAX_IMAGE_PIXELS", 100_000)
     assert render_inline_image(path, mode="kitty", max_cols=20, max_rows=8) is None
+
+
+# ---------------------------------------------------------------------------
+# sixel (opt-in: display.inline_images: sixel)
+# ---------------------------------------------------------------------------
+
+
+def test_pinned_sixel_is_honored_by_the_classic_cli_only(monkeypatch):
+    _clear_graphics_env(monkeypatch)
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1,0")
+    # Classic CLI: reserved rows can carry a sixel image, also inside tmux (passthrough wraps it).
+    assert resolve_inline_mode("sixel", overlays=True) == "sixel"
+    assert resolve_inline_mode(" SIXEL ", overlays=True) == "sixel"
+    # Ink (the TUI) can't overlay: sixel falls back like a pinned iterm.
+    assert resolve_inline_mode("sixel") == "unicode"
+    assert resolve_inline_mode("sixel", overlays=True, graphics=False) == "unicode"
+    assert resolve_inline_mode("off", overlays=True) == "off"
+
+
+def test_auto_never_picks_sixel_even_in_windows_terminal(monkeypatch):
+    _clear_graphics_env(monkeypatch)
+    monkeypatch.delenv("TMUX", raising=False)
+    monkeypatch.setenv("WT_SESSION", "c223213e-a6db-44a1-9d55-f59486cae62d")
+    assert resolve_inline_mode("auto", overlays=True) == "unicode"
+    # The same tmux session seen from Windows Terminal: auto stays on half-blocks.
+    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1,0")
+    assert resolve_inline_mode("auto", overlays=True) == "unicode"
+
+
+def test_sixel_render_is_a_dcs_sixel_sized_to_its_cell_box(tmp_path, monkeypatch):
+    monkeypatch.setattr(terminal_image, "terminal_cell_pixels", lambda: (16, 32))
+    image = render_inline_image(_png(tmp_path / "s.png", size=(640, 320)), mode="sixel", max_cols=40, max_rows=10)
+    assert image is not None and image.mode == "sixel"
+    assert image.transmit.startswith(E + "P0;1;0q") and image.transmit.endswith(E + BS)
+    # Raster attributes '"1;1;<w>;<h>' fill the cell box in real pixels (16x32 per cell).
+    assert f'"1;1;{image.cols * 16};{image.rows * 32}' in image.transmit
+
+
+def test_sixel_falls_back_to_the_nominal_cell_without_pixel_size(tmp_path, monkeypatch):
+    monkeypatch.setattr(terminal_image, "terminal_cell_pixels", lambda: None)
+    image = render_inline_image(_png(tmp_path / "s.png", size=(640, 320)), mode="sixel", max_cols=40, max_rows=10)
+    assert f'"1;1;{image.cols * 8};{image.rows * 16}' in image.transmit

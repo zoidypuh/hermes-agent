@@ -18,6 +18,9 @@ from hermes_cli.cli_render import _output_tail_fitting
 
 PIL = pytest.importorskip("PIL.Image")
 
+E = chr(27)
+BS = chr(92)
+
 
 @pytest.fixture
 def photo(tmp_path):
@@ -106,3 +109,33 @@ def test_pinned_kitty_in_tmux_wraps_the_transmit_for_passthrough(scrollback, pho
     print_inline_images(type("Cli", (), {"_inline_images_mode": "kitty"})(), [photo])
     painted = scrollback.getvalue()
     assert painted.count("\x1bPtmux;\x1b\x1b_G") == 1 and "\x1b_G" not in painted.replace("\x1b\x1b_G", "")
+
+
+def test_sixel_rows_are_reserved_blank_and_the_image_draws_over_them(photo):
+    image = render_inline_image(photo, mode="sixel", max_cols=40, max_rows=10)
+    assert image is not None
+    rows = image_rows(image)
+    assert len(rows) == image.rows > 1
+    assert [row for row, _raw in rows] == [""] * image.rows
+    draw = rows[-1][1]
+    assert draw.startswith(E + "7" + E + f"[{image.rows - 1}A" + E + "[2C" + E + "P0;1;0q")
+    assert draw.endswith(E + BS + E + "8")
+    assert all(raw == "" for _row, raw in rows[:-1])
+
+
+def test_pinned_sixel_in_tmux_wraps_the_dcs_for_passthrough(scrollback, photo, monkeypatch):
+    # tmux forwards a DCS to the outer terminal only inside its own DCS passthrough wrapper,
+    # with every inner ESC doubled: ESC P tmux ; ESC ESC P ... ESC ESC BS ESC BS
+    monkeypatch.setenv("TMUX", "tmux-socket,1,0")
+    print_inline_images(type("Cli", (), {"_inline_images_mode": "sixel"})(), [photo])
+    painted = scrollback.getvalue()
+    opener = E + "Ptmux;" + E + E + "P0;1;0q"
+    assert painted.count(opener) == 1
+    start = painted.index(E + "Ptmux;")
+    closer = E + E + BS + E + BS
+    end = painted.index(closer, start)
+    inner = painted[start + len(E + "Ptmux;"):end + len(E + E + BS)]
+    assert inner.startswith(E + E + "P0;1;0q")
+    assert E not in inner.replace(E + E, "")  # no undoubled ESC inside the wrapper
+    history = list(cli_mod._OUTPUT_HISTORY)
+    assert history and not any(E + "P" in line or E + "7" in line for line in history)

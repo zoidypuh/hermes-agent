@@ -1,7 +1,7 @@
 """Inline images in the classic CLI scrollback: the user's attachments and image tool results.
 
 Images print as ordinary text rows (kitty Unicode placeholders, half-blocks, or blank rows an
-iTerm2 image is drawn over) so the scrollback replay and its row accounting keep working. The
+iTerm2 or sixel image is drawn over) so the scrollback replay and its row accounting keep working. The
 transmit itself goes out once, raw, beside its row (``_cprint(raw=...)``) and never enters the
 output history: a resize replay repaints the rows alone, so it can't crop a 1 MB escape into
 text or re-send it. kitty keeps the image by id, so replayed placeholders still show it. An
@@ -57,7 +57,7 @@ def image_rows(image: InlineImage) -> list[tuple[str, str]]:
         rows = [(_INDENT + color + row + reset, "") for row in image.placeholder]
         rows[0] = (rows[0][0], _passthrough(image.transmit))
         return rows
-    if image.mode == "iterm":
+    if image.mode in ("iterm", "sixel"):
         # Reserve the rows as empty lines (text written over an image cell erases it), then from
         # the start of the last one jump to the first, past the indent, draw, and restore.
         up = f"\x1b[{image.rows - 1}A" if image.rows > 1 else ""
