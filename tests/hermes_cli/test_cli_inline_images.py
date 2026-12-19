@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import os
 
 import pytest
+from prompt_toolkit import print_formatted_text as pt_print
 from prompt_toolkit.data_structures import Size
 from prompt_toolkit.formatted_text import ANSI, fragment_list_width, to_formatted_text
 from prompt_toolkit.output.vt100 import Vt100_Output
@@ -73,7 +75,7 @@ def scrollback(monkeypatch):
     """The CLI's real scrollback printer into a buffer, with output history on, on a TTY."""
     buf = io.StringIO()
     output = Vt100_Output(buf, lambda: Size(rows=40, columns=120), term="xterm-kitty")
-    monkeypatch.setattr(cli_mod, "_pt_print", lambda text: print_formatted_text(output, text, Style([])))
+    monkeypatch.setattr(cli_mod, "_pt_print", lambda text: pt_print(text, output=output))
     monkeypatch.setattr("sys.__stdout__", type("Tty", (), {"isatty": staticmethod(lambda: True)})())
     for key in ("TMUX", "STY"):
         monkeypatch.delenv(key, raising=False)
@@ -123,19 +125,52 @@ def test_sixel_rows_are_reserved_blank_and_the_image_draws_over_them(photo):
     assert all(raw == "" for _row, raw in rows[:-1])
 
 
-def test_pinned_sixel_in_tmux_wraps_the_dcs_for_passthrough(scrollback, photo, monkeypatch):
-    # tmux forwards a DCS to the outer terminal only inside its own DCS passthrough wrapper,
-    # with every inner ESC doubled: ESC P tmux ; ESC ESC P ... ESC ESC BS ESC BS
+def test_tmux_paints_native_sixel_and_keeps_it_out_of_history(scrollback, photo, monkeypatch):
     monkeypatch.setenv("TMUX", "tmux-socket,1,0")
-    print_inline_images(type("Cli", (), {"_inline_images_mode": "sixel"})(), [photo])
+    monkeypatch.setattr("agent.terminal_image._tmux_supports_sixel", lambda: True)
+    print_inline_images(type("Cli", (), {"_inline_images_mode": "auto"})(), [photo])
     painted = scrollback.getvalue()
-    opener = E + "Ptmux;" + E + E + "P0;1;0q"
-    assert painted.count(opener) == 1
-    start = painted.index(E + "Ptmux;")
-    closer = E + E + BS + E + BS
-    end = painted.index(closer, start)
-    inner = painted[start + len(E + "Ptmux;"):end + len(E + E + BS)]
-    assert inner.startswith(E + E + "P0;1;0q")
-    assert E not in inner.replace(E + E, "")  # no undoubled ESC inside the wrapper
+    assert painted.count("\x1bP0;1;0q") == 1
+    assert "\x1bPtmux;" not in painted
     history = list(cli_mod._OUTPUT_HISTORY)
-    assert history and not any(E + "P" in line or E + "7" in line for line in history)
+    assert history and not any("\x1bP" in line or "\x1b7" in line for line in history)
+
+
+def test_windows_terminal_uses_available_width_and_reserves_room_for_the_prompt(scrollback, tmp_path, monkeypatch):
+    monkeypatch.setenv("WT_SESSION", "local")
+    monkeypatch.setattr("agent.terminal_image.terminal_cell_pixels", lambda: None)
+    monkeypatch.setattr(cli_mod, "_terminal_columns", lambda: 123)
+    monkeypatch.setattr("shutil.get_terminal_size", lambda *args: os.terminal_size((123, 50)))
+    path = tmp_path / "large.png"
+    PIL.new("RGB", (2400, 1200), "blue").save(path)
+    print_inline_images(object(), [path])
+    assert '"1;1;1200;600' in scrollback.getvalue()
+    assert len(cli_mod._OUTPUT_HISTORY) == 30
+
+
+def test_sixel_redraw_refits_to_surviving_rows_and_skips_a_replaced_file(scrollback, photo, monkeypatch):
+    monkeypatch.setenv("WT_SESSION", "local")
+    monkeypatch.setattr("agent.terminal_image.terminal_cell_pixels", lambda: (10, 20))
+    print_inline_images(object(), [photo])
+    history = list(cli_mod._OUTPUT_HISTORY)
+    assert len(history) > 3
+    scrollback.seek(0)
+    scrollback.truncate()
+    cli_mod._replay_output_history((3, 80, False, None))
+    painted = scrollback.getvalue()
+    assert '\x1b7\x1b[2A\x1b[2C\x1bP0;1;0q"1;1;120;60' in painted
+    assert painted.count("\x1bP") == 1 and "ZeroWidthEscape" not in painted
+    assert list(cli_mod._OUTPUT_HISTORY) == history
+    PIL.new("RGB", (1, 1)).save(photo)
+    scrollback.seek(0)
+    scrollback.truncate()
+    cli_mod._replay_output_history((3, 80, False, None))
+    assert "\x1bP" not in scrollback.getvalue()
+
+
+def test_replay_preserves_a_blank_line_before_sixel():
+    from hermes_cli.cli_inline_images import replay_payload
+    row = cli_mod._PaintedLine("")
+    row.redraw = lambda columns, height: "pixels"
+    fragments = replay_payload(["", row, "tail"], 80, newline=True)
+    assert "".join(text for style, text in fragments) == "\npixels\ntail\n"

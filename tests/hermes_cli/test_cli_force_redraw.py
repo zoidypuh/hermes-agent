@@ -415,6 +415,23 @@ class TestFirstSigwinchBaseline:
         assert scheduled[0][0] is app
         assert scheduled[0][1] is original
 
+    def test_height_only_change_repaints_visible_sixel_once(self, bare_cli, monkeypatch):
+        app = _fake_app(rows=40, columns=90, chrome=3)
+        bare_cli._install_resize_recovery(app)
+        row = cli_mod._PaintedLine("")
+        row.redraw = lambda cols, rows: "pixels"
+        monkeypatch.setattr(cli_mod, "_OUTPUT_HISTORY", [row])
+        monkeypatch.setattr(bare_cli, "_get_tui_terminal_width", lambda: 90)
+        monkeypatch.setattr(bare_cli, "_schedule_status_bar_unsuppress", lambda *_: None)
+        monkeypatch.setattr(cli_mod, "_terminal_reflows", lambda: True)
+        replay = MagicMock()
+        monkeypatch.setattr(cli_mod, "_replay_output_history", replay)
+
+        shorter = _fake_app(rows=30, columns=90, chrome=3)
+        bare_cli._recover_after_resize(shorter, lambda: None)
+        bare_cli._recover_after_resize(shorter, lambda: None)
+        replay.assert_called_once()
+
     def test_install_resize_recovery_falls_back_to_shutil(
         self, bare_cli, monkeypatch
     ):

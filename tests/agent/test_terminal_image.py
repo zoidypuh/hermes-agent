@@ -26,7 +26,7 @@ def _png(path, size=(400, 200), color=(200, 30, 60, 255)):
 
 
 def _clear_graphics_env(monkeypatch):
-    for key in ("KITTY_WINDOW_ID", "TERM_PROGRAM", "ITERM_SESSION_ID", "WEZTERM_PANE", "TERM", "KONSOLE_VERSION"):
+    for key in ("KITTY_WINDOW_ID", "TERM_PROGRAM", "ITERM_SESSION_ID", "WEZTERM_PANE", "TERM", "KONSOLE_VERSION", "WT_SESSION", "TMUX", "STY"):
         monkeypatch.delenv(key, raising=False)
 
 
@@ -264,14 +264,14 @@ def test_decompression_bomb_warning_is_a_refusal(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------
-# sixel (opt-in: display.inline_images: sixel)
+# DEC sixel
 # ---------------------------------------------------------------------------
 
 
 def test_pinned_sixel_is_honored_by_the_classic_cli_only(monkeypatch):
     _clear_graphics_env(monkeypatch)
     monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1,0")
-    # Classic CLI: reserved rows can carry a sixel image, also inside tmux (passthrough wraps it).
+    monkeypatch.setattr(terminal_image, "_tmux_supports_sixel", lambda: True)
     assert resolve_inline_mode("sixel", overlays=True) == "sixel"
     assert resolve_inline_mode(" SIXEL ", overlays=True) == "sixel"
     # Ink (the TUI) can't overlay: sixel falls back like a pinned iterm.
@@ -280,17 +280,36 @@ def test_pinned_sixel_is_honored_by_the_classic_cli_only(monkeypatch):
     assert resolve_inline_mode("off", overlays=True) == "off"
 
 
-def test_auto_never_picks_sixel_even_in_windows_terminal(monkeypatch):
+def test_windows_terminal_uses_sixel_only_with_a_local_overlay_painter(monkeypatch):
     _clear_graphics_env(monkeypatch)
-    monkeypatch.delenv("TMUX", raising=False)
-    monkeypatch.setenv("WT_SESSION", "c223213e-a6db-44a1-9d55-f59486cae62d")
+    monkeypatch.setenv("WT_SESSION", "local")
+    assert resolve_inline_mode("auto", overlays=True) == "sixel"
+    assert resolve_inline_mode("auto") == "unicode"
+    assert resolve_inline_mode("auto", overlays=True, detected="unicode") == "unicode"
+    assert resolve_inline_mode(False, overlays=True) == "off"
+    monkeypatch.setenv("STY", "screen")
     assert resolve_inline_mode("auto", overlays=True) == "unicode"
-    # The same tmux session seen from Windows Terminal: auto stays on half-blocks.
-    monkeypatch.setenv("TMUX", "/tmp/tmux-1000/default,1,0")
+    monkeypatch.delenv("STY")
+    monkeypatch.setenv("TERM_PROGRAM", "vscode")
+    monkeypatch.setattr(terminal_image, "_VSCODE_IMAGES", False)
     assert resolve_inline_mode("auto", overlays=True) == "unicode"
+
+
+def test_tmux_uses_live_clients_and_requires_pixel_geometry(monkeypatch):
+    _clear_graphics_env(monkeypatch)
+    monkeypatch.setenv("TMUX", "/tmp/test,1,0")
+    monkeypatch.setenv("TMUX_PANE", "%12")
+    monkeypatch.setenv("WT_SESSION", "inherited")
+    replies = iter(["0 0 RGB,sixel,title", "10 20 RGB,title", "0 0 RGB\n10 20 sixel,RGB"])
+    monkeypatch.setattr("subprocess.check_output", lambda *a, **kw: next(replies))
+    assert resolve_inline_mode("auto", overlays=True) == "unicode"
+    assert resolve_inline_mode("sixel", overlays=True) == "unicode"
+    monkeypatch.delenv("WT_SESSION")
+    assert resolve_inline_mode("auto", overlays=True) == "sixel"
 
 
 def test_sixel_render_is_a_dcs_sixel_sized_to_its_cell_box(tmp_path, monkeypatch):
+    _clear_graphics_env(monkeypatch)
     monkeypatch.setattr(terminal_image, "terminal_cell_pixels", lambda: (16, 32))
     image = render_inline_image(_png(tmp_path / "s.png", size=(640, 320)), mode="sixel", max_cols=40, max_rows=10)
     assert image is not None and image.mode == "sixel"
@@ -300,6 +319,33 @@ def test_sixel_render_is_a_dcs_sixel_sized_to_its_cell_box(tmp_path, monkeypatch
 
 
 def test_sixel_falls_back_to_the_nominal_cell_without_pixel_size(tmp_path, monkeypatch):
+    _clear_graphics_env(monkeypatch)
     monkeypatch.setattr(terminal_image, "terminal_cell_pixels", lambda: None)
     image = render_inline_image(_png(tmp_path / "s.png", size=(640, 320)), mode="sixel", max_cols=40, max_rows=10)
     assert f'"1;1;{image.cols * 8};{image.rows * 16}' in image.transmit
+
+
+def test_tmux_large_noisy_image_splits_at_whole_cells_without_losing_scanlines(tmp_path, monkeypatch):
+    import random
+    import re
+
+    monkeypatch.setenv("TMUX", "socket,1,0")
+    monkeypatch.setattr(terminal_image, "terminal_cell_pixels", lambda: (10, 20))
+    path = tmp_path / "noise.png"
+    PIL.frombytes("L", (1000, 360), random.Random(1).randbytes(360000)).save(path)
+    result = render_inline_image(path, mode="sixel", max_cols=100, max_rows=18)
+    assert result.extra_strips
+    height = 0
+    for offset, strip in ((0, result.transmit), *result.extra_strips):
+        assert len(strip) < 1024 * 1024 and strip.endswith("\x1b\\")
+        assert offset * 20 == height
+        raster = re.match(r'\x1bP0;1;0q"1;1;1000;(\d+)#', strip)
+        height += int(raster[1])
+    assert height == 360 and result.rows == 18
+
+
+def test_sixel_band_preserves_transparency_and_bit_order():
+    image = PIL.new("RGBA", (6, 6), (0, 0, 0, 0))
+    for i in range(6):
+        image.putpixel((i, i), (255, 0, 0, 255))
+    assert terminal_image.encode_sixel(image).endswith("@ACGO_\x1b\\")

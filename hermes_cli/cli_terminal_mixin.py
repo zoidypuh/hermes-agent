@@ -14,6 +14,7 @@ import time
 from agent.i18n import t
 from hermes_cli.cli_render import (
     _chrome_floor,
+    _has_visible_overlays,
     _hold_paints,
     _output_history_rows,
     _release_paints,
@@ -390,7 +391,8 @@ class CLITerminalMixin:
         truncating them for good.
         With ``display.cli_rebuild_scrollback_on_redraw`` (3J + whole-history replay) every
         width change rebuilds.
-        Same-width SIGWINCH (tmux attach, GNOME tab bar, focus) and the first signal
+        A resize with visible Sixel rows also repaints the viewport on a height change.
+        Same-size SIGWINCH (tmux attach, GNOME tab bar, focus) and the first signal
         without a seeded baseline are left alone — 2J+replay against preserved scrollback
         duplicates ``_OUTPUT_HISTORY`` (#65293). tmux-attach's stale previous_screen is
         handled by ``_hermes_call_output_screen_diff`` (#83874). Suppression is cleared by
@@ -413,8 +415,20 @@ class CLITerminalMixin:
             width_changed = new_width is not None and prev_width is not None and new_width != prev_width
             narrowed = narrowest is not None and prev_width is not None and narrowest < prev_width
             reflows = _terminal_reflows()
+            try:
+                height = app.output.get_size().rows
+            except (AttributeError, OSError, RuntimeError, ValueError):
+                height = None
+            prev_height = getattr(self, "_last_resize_height", None)
+            height_changed = prev_height is not None and height != prev_height
+            if height:
+                self._last_resize_height = height
             if width_changed and self._redraw_rebuilds_scrollback():
                 _replay_output_history(self._clear_prompt_toolkit_screen(app, rebuild_scrollback=True))
+            elif (width_changed or height_changed or narrowed) and height and _has_visible_overlays(height):
+                # tmux reflows text but drops its sixel surfaces when the pane size changes.
+                fit = self._clear_prompt_toolkit_screen(app, keep_above=True)
+                _replay_output_history(fit, app.renderer.output)
             elif reflows and width_changed and new_width < prev_width:
                 self._aim_erase_at_reflowed_chrome(app, new_width)
             elif not reflows and narrowed:
@@ -532,16 +546,18 @@ class CLITerminalMixin:
         reports a hardcoded 80 columns, which would make the first real signal look like a
         width change. ``app.output`` is what the running resize handler measures.
         """
-        width = None
-        for probe in (lambda: app.output.get_size().columns,
-                      lambda: shutil.get_terminal_size((80, 24)).columns):
+        width = height = None
+        for probe in (lambda: app.output.get_size(), lambda: shutil.get_terminal_size((80, 24))):
             try:
-                width = probe()
-            except Exception:
-                width = None
+                size = probe()
+                width = size.columns
+                height = getattr(size, "rows", None) or getattr(size, "lines", None)
+            except (AttributeError, OSError, RuntimeError, ValueError):
+                width = height = None
             if width and width > 0:
                 break
         self._last_resize_width = width
+        self._last_resize_height = height if isinstance(height, int) else None
         original_on_resize = app._on_resize
         self._resize_original_on_resize = original_on_resize
         app._on_resize = lambda: self._schedule_resize_recovery(app, original_on_resize)

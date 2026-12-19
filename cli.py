@@ -670,12 +670,15 @@ def _replay_output_history(fit=None, output=None) -> None:
             rendered_lines = _output_tail_fitting(rendered_lines, rows, columns, painted)
         if rendered_lines:
             # One payload: per-line pt prints each force a sync redraw (a waterfall of old output).
+            from hermes_cli.cli_inline_images import replay_payload
+            payload = replay_payload(rendered_lines, columns if fit is not None else _terminal_columns(),
+                                     newline=output is not None)
             if output is None:
-                _pt_print(_PT_ANSI("\n".join(rendered_lines)))
+                _pt_print(payload)
             else:
                 from prompt_toolkit.renderer import print_formatted_text as _paint_formatted_text
                 from prompt_toolkit.styles import Style
-                _paint_formatted_text(output, _PT_ANSI("\n".join(rendered_lines) + "\n"), Style([]))
+                _paint_formatted_text(output, payload, Style([]))
                 size = output.get_size()
                 if top is not None:  # the chrome's top is now this many rows down
                     top += sum(_line_rows(line, columns) for line in rendered_lines)
