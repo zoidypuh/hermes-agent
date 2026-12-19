@@ -539,6 +539,7 @@ class _PaintedLine(str):
     """A recorded output line tagged with the terminal ``width`` it was painted at: a terminal
     that does not reflow keeps the rows it wrapped into then, whatever the width is now."""
     width = None
+    redraw = None
 
 
 def _painted_columns():
@@ -553,7 +554,7 @@ def _painted_columns():
         return None
 
 
-def _record_output_history(text: str, *, force: bool = False) -> None:
+def _record_output_history(text: str, *, force: bool = False, redraw=None) -> None:
     """Record ``text`` as painted now. ``force`` skips the recording check when the caller
     made it at print-request time (the print itself was deferred to the app loop)."""
     from cli import _output_history_recording
@@ -565,6 +566,7 @@ def _record_output_history(text: str, *, force: bool = False) -> None:
         for line in str(text).replace("\r", "").split("\n"):
             line = _PaintedLine(line)
             line.width = width
+            line.redraw = redraw
             lines.append(line)
         _cli()._OUTPUT_HISTORY.extend(lines)
 
@@ -675,6 +677,12 @@ def _output_history_lines() -> list[str]:
     return rendered_lines
 
 
+def _has_visible_overlays(height: int) -> bool:
+    """Only rows within the current screen can need pixel repaint after a resize."""
+    history = tuple(_cli()._OUTPUT_HISTORY)
+    return any(getattr(line, "redraw", None) for line in history[-height:])
+
+
 def _output_history_rows(limit: int, columns: int, painted: bool):
     """Rows the whole recorded output fills (counted as ``_output_tail_fitting`` does), or
     ``None`` when that is ``limit`` rows or more."""
@@ -693,8 +701,9 @@ def _ansi_with_raw(text: str, raw: str = ""):
     from cli import _PT_ANSI
     if not raw:
         return _PT_ANSI(text)
-    from prompt_toolkit.formatted_text import to_formatted_text
-    return [*to_formatted_text(_PT_ANSI(text)), ("[ZeroWidthEscape]", raw)]
+    from prompt_toolkit.formatted_text import FormattedText, to_formatted_text
+    # The public print_formatted_text treats a plain list as a Python repr.
+    return FormattedText([*to_formatted_text(_PT_ANSI(text)), ("[ZeroWidthEscape]", raw)])
 
 
 def _pt_print_ansi(text: str, raw: str = "") -> None:
@@ -792,7 +801,7 @@ def _paint_held(seq: int, paint, app=None) -> bool:
         return True
 
 
-def _cprint(text: str, *, raw: str = ""):
+def _cprint(text: str, *, raw: str = "", redraw=None):
     """Print ANSI text through prompt_toolkit's renderer (patch_stdout swallows raw ANSI).
 
     From a background thread while an Application runs, a direct print races the input
@@ -800,7 +809,8 @@ def _cprint(text: str, *, raw: str = ""):
 
     *raw* is an escape sequence written verbatim right after *text* (an inline image's
     transmit): never parsed as ANSI, counted as zero cells, and kept out of the output
-    history, so a resize replay repaints *text* alone and never crops or re-sends it.
+    history. A group of reserved rows can share a *redraw* callback to fit a fresh image
+    to the rows that survive a resize.
     """
     from cli import _output_history_recording, _pt_print, _pt_print_ansi, _record_output_history
     recording = _output_history_recording()
@@ -811,7 +821,7 @@ def _cprint(text: str, *, raw: str = ""):
         # neither print rows still queued for the loop nor size them at a stale width.
         def _paint():
             if recording:
-                _record_output_history(text, force=True)
+                _record_output_history(text, force=True, redraw=redraw)
             paint()
         return _paint
     paint_pt = _painted(lambda: _pt_print(_ansi_with_raw(text, raw)))

@@ -1,13 +1,9 @@
 """Inline images in the classic CLI scrollback: the user's attachments and image tool results.
 
-Images print as ordinary text rows (kitty Unicode placeholders, half-blocks, or blank rows an
-iTerm2 image is drawn over) so the scrollback replay and its row accounting keep working. The
-transmit itself goes out once, raw, beside its row (``_cprint(raw=...)``) and never enters the
-output history: a resize replay repaints the rows alone, so it can't crop a 1 MB escape into
-text or re-send it. kitty keeps the image by id, so replayed placeholders still show it. An
-iTerm2 image is pixels drawn over its reserved rows; a replay repaints those rows blank, so the
-picture is lost in the redrawn viewport (scrollback above keeps it) rather than painted over
-whatever text the replay put above a partly kept image.
+The scrollback measures text rows. Image escapes travel separately, so cropping the
+transcript cannot turn a partial escape into text. Kitty can reuse its placeholders.
+Sixel rows carry a reference to a local file revision so a resize can repaint just the
+space still visible. iTerm2 overlays remain a one-time paint.
 
 The kitty id color rides in prompt_toolkit's zero-width ``\\001…\\002`` brackets: its ANSI
 printer would otherwise quantize the truecolor that carries the image id to the output's color
@@ -19,8 +15,12 @@ from __future__ import annotations
 
 import os
 import random
+import shutil
 import sys
 from collections.abc import Iterable
+from functools import partial
+from itertools import groupby
+from pathlib import Path
 
 from agent.terminal_image import (
     InlineImage,
@@ -32,9 +32,13 @@ from agent.terminal_image import (
 )
 
 _INDENT = "  "
-# Mirrors ui-tui/src/config/limits.ts INLINE_IMAGE_MAX_COLS/ROWS (the TUI's budget); keep them equal.
+# The text and placeholder budgets match ui-tui/src/config/limits.ts.
 _MAX_COLS = 64
 _MAX_ROWS = 16
+# Use the visible area for sixel previews, leaving room for the prompt and tool line.
+_SIXEL_COLS = 192
+_SIXEL_ROWS = 54
+_PROMPT_ROWS = 10
 # Odds per launch of the "VS Code can show full images" hint: occasional, never every start.
 _VSCODE_HINT_ODDS = 0.2
 
@@ -50,20 +54,66 @@ def _passthrough(seq: str) -> str:
 
 def image_rows(image: InlineImage) -> list[tuple[str, str]]:
     """*image* as ``(row, raw)`` pairs: ``row`` is history-safe scrollback text, ``raw`` the
-    escape written verbatim right after it (the transmit: first kitty row, last iTerm2 row)."""
+    escape written verbatim right after it (the transmit: first kitty row, last iTerm2 or sixel row)."""
     if image.mode == "kitty":
         r, g, b = bytes.fromhex(image.color[1:])
         color, reset = _zero_width(f"\x1b[38;2;{r};{g};{b}m"), _zero_width("\x1b[39m")
         rows = [(_INDENT + color + row + reset, "") for row in image.placeholder]
         rows[0] = (rows[0][0], _passthrough(image.transmit))
         return rows
-    if image.mode == "iterm":
+    if image.mode in ("iterm", "sixel"):
         # Reserve the rows as empty lines (text written over an image cell erases it), then from
         # the start of the last one jump to the first, past the indent, draw, and restore.
-        up = f"\x1b[{image.rows - 1}A" if image.rows > 1 else ""
-        draw = f"\x1b7{up}\x1b[{len(_INDENT)}C{_passthrough(image.transmit)}\x1b8"
+        # tmux must see sixel itself to track the cursor, scale per client and repaint on scroll.
+        # A passthrough DCS bypasses that tracking and can paint at an unrelated screen position.
+        transmit = _passthrough(image.transmit) if image.mode == "iterm" else image.transmit
+        draw = ""
+        for offset, seq in ((0, transmit), *image.extra_strips):
+            distance = image.rows - 1 - offset
+            up = f"\x1b[{distance}A" if distance else ""
+            draw += f"\x1b7{up}\x1b[{len(_INDENT)}C{seq}\x1b8"
         return [("", "")] * (image.rows - 1) + [("", draw)]
     return [(_INDENT + "".join(half_block(t, b) for t, b in row) + "\x1b[0m", "") for row in image.cells]
+
+
+def _revision(path: Path) -> tuple[int, ...] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def _redraw_sixel(path: Path, revision: tuple[int, ...], columns: int, rows: int) -> str:
+    """Repaint only the original file, within the reserved rows remaining after a crop."""
+    if _revision(path) != revision or resolve_inline_mode("sixel", overlays=True) != "sixel":
+        return ""
+    image = render_inline_image(path, mode="sixel", max_cols=min(_SIXEL_COLS, columns - len(_INDENT) - 1),
+                                max_rows=rows)
+    return image_rows(image)[-1][1] if image else ""
+
+
+def replay_payload(lines: list[str], columns: int, *, newline: bool):
+    """Build a single paint. Only complete, newly encoded escapes reach the terminal."""
+    from cli import _PT_ANSI as ANSI
+    from prompt_toolkit.formatted_text import FormattedText, to_formatted_text
+
+    def callback(line):
+        return getattr(line, "redraw", None)
+
+    if not any(map(callback, lines)):
+        return ANSI("\n".join(lines) + ("\n" if newline else ""))
+    fragments = FormattedText()
+    for index, (redraw, group) in enumerate(groupby(lines, callback)):
+        rows = list(group)
+        if index:
+            fragments.append(("", "\n"))
+        fragments.extend(to_formatted_text(ANSI("\n".join(rows))))
+        if redraw:
+            fragments.append(("[ZeroWidthEscape]", redraw(columns, len(rows))))
+    if newline:
+        fragments.append(("", "\n"))
+    return fragments
 
 
 def vscode_images_hint(configured) -> bool:
@@ -86,10 +136,17 @@ def print_inline_images(cli, paths: Iterable) -> None:
     mode = resolve_inline_mode(getattr(cli, "_inline_images_mode", "auto"), overlays=True)
     if mode == "off":
         return
-    max_cols = min(_MAX_COLS, _terminal_columns() - len(_INDENT) - 1)
+    available = _terminal_columns() - len(_INDENT) - 1
+    max_cols, max_rows = min(_MAX_COLS, available), _MAX_ROWS
+    if mode == "sixel":
+        max_cols = min(_SIXEL_COLS, available)
+        max_rows = min(_SIXEL_ROWS, max(1, shutil.get_terminal_size().lines - _PROMPT_ROWS))
     for path in filter(None, map(local_image_path, map(str, paths))):  # the same files the TUI draws
-        image = render_inline_image(path, mode=mode, max_cols=max_cols, max_rows=_MAX_ROWS)
+        redraw = None
+        if mode == "sixel" and (revision := _revision(Path(path))):
+            redraw = partial(_redraw_sixel, Path(path).absolute(), revision)
+        image = render_inline_image(path, mode=mode, max_cols=max_cols, max_rows=max_rows)
         # One print per row, like the diff printer: a whole truecolor image in a single write
         # overruns the Windows console write and the tail rows are lost.
         for row, raw in image_rows(image) if image is not None else ():
-            _cprint(row, raw=raw)
+            _cprint(row, raw=raw, redraw=redraw)
