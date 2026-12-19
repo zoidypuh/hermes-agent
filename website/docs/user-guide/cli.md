@@ -547,23 +547,50 @@ This is useful on narrow terminals or when tool arguments contain very long file
 
 ### Inline Images
 
-Images show up right in the transcript: the ones you attach (`/paste`, `/image`, drag-and-drop) under your message, and the local image a successful tool call produced or looked at (`vision_analyze`, `image_generate`, a browser or computer-use screenshot) under that tool's line. `read_file` cannot read images, so it shows none. The same setting drives the [TUI](./tui.md).
+Hermes shows attachments from `/paste`, `/image` and drag-and-drop under your message. It also shows local images from successful tool calls such as `vision_analyze`, `image_generate` and browser screenshots. The renderer only reads local files. The [TUI](./tui.md) uses the same setting.
 
 ```yaml
 # ~/.hermes/config.yaml
 display:
-  inline_images: auto   # auto | kitty | iterm | unicode | off
+  inline_images: auto   # auto | kitty | iterm | sixel | unicode | off
 ```
 
-- **`auto`** draws full-resolution images in kitty and Ghostty (kitty graphics protocol, Unicode placeholders) and, in the classic CLI, in iTerm2, WezTerm and Konsole (iTerm2 inline-image protocol drawn over reserved rows). In the VS Code terminal the classic CLI asks the terminal at startup whether images are on (`terminal.integrated.enableImages`; the reply takes about 10 ms) and draws full-resolution images when they are, with an occasional tip to turn them on when they are not. Everything else, including tmux, GNU screen, SSH sessions into VS Code, and the TUI outside kitty/Ghostty, gets truecolor half-blocks.
-- **`kitty`** forces the kitty protocol, for example in the classic CLI inside a tmux with `set -g allow-passthrough on`.
-- **`iterm`** forces the iTerm2 protocol in the classic CLI (the TUI falls back to `auto` here).
+- **`auto`** selects kitty graphics in kitty and Ghostty. The classic CLI also selects Sixel in Windows Terminal and compatible tmux sessions, and the iTerm2 protocol in iTerm2, WezTerm and Konsole. In VS Code the classic CLI probes for `terminal.integrated.enableImages` at startup and occasionally suggests enabling it. Terminals without detected support use truecolor half-blocks.
+- **`kitty`** forces the kitty protocol. In tmux the classic CLI needs `set -g allow-passthrough on` for this mode.
+- **`iterm`** forces the iTerm2 protocol in the classic CLI.
+- **`sixel`** requests Sixel in the classic CLI. In tmux this requires native Sixel and a client with pixel dimensions. Hermes falls back to half-blocks if it cannot find one.
 - **`unicode`** always uses half-blocks.
-- **`off`** shows file paths only, as before.
+- **`off`** shows file paths only.
 
-Only local files are drawn; remote image URLs are not fetched. Sixel terminals get half-blocks.
+The TUI treats `iterm` and `sixel` as `auto`. On resize, the classic CLI repaints visible Sixel previews from the original file if it is still present and unchanged. Kitty and half-block images also survive a redraw. iTerm2 images remain in scrollback but leave blank rows on a redrawn screen.
 
-After a terminal resize the CLI redraws its transcript. kitty and half-block images come back in the redraw; iTerm2-protocol images (iTerm2, WezTerm, Konsole) leave blank rows in the redrawn screen and stay visible only in the scrollback above it.
+#### Windows Terminal and tmux on WSL
+
+Use `auto` in the classic CLI. Windows Terminal Preview 1.26 works directly in WSL. Sixel previews preserve aspect ratio and use up to 192 columns by 54 rows, leaving space for the prompt. A 195-column, 64-row window can display a 1920 × 1080 image on Windows Terminal’s 10 × 20 pixel grid. Sixel uses up to 255 adaptive colors here. Very large or detailed images may be reduced to fit tmux’s image limits.
+
+For tmux 3.4 with Sixel compiled in, run the following in a pane to check the attached clients.
+
+```bash
+tmux list-clients -F '#{client_tty} #{client_cell_width}x#{client_cell_height} #{client_termfeatures}'
+```
+
+Look for `sixel` and nonzero dimensions together. If WSL reports `0x0`, install the included hook from the Hermes checkout. It supplies the virtual pixel size only for Windows Terminal clients with missing dimensions.
+
+```bash
+install -Dm644 scripts/tmux_wsl_pixels.py ~/.config/tmux/tmux_wsl_pixels.py
+```
+
+Add the following to `~/.tmux.conf`, using free array indices. The first line declares Sixel for **every** `xterm-256color` client on this server. For a server shared with terminals that lack Sixel, omit that line and connect from Windows Terminal with `tmux -T sixel attach` instead.
+
+```tmux
+# Windows Terminal Preview on WSL. tmux 3.4 needs both the sixel flag and
+# nonzero outer PTY pixel dimensions to render native, redrawable images.
+set -s terminal-features[42] 'xterm-256color:sixel'
+set-hook -g client-attached[42] 'if-shell -F "#{==:#{client_cell_width},0}" "run-shell -b \"/usr/bin/python3 -I ~/.config/tmux/tmux_wsl_pixels.py #{client_pid}\""'
+set-hook -g client-resized[42] 'if-shell -F "#{==:#{client_cell_width},0}" "run-shell -b \"/usr/bin/python3 -I ~/.config/tmux/tmux_wsl_pixels.py #{client_pid}\""'
+```
+
+Run `tmux source-file ~/.tmux.conf`, detach and reattach the client, then check the dimensions again. For Sixel, tmux handles image placement and redraws directly. Passthrough is unnecessary.
 
 ## Session Management
 

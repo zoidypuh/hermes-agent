@@ -2,12 +2,12 @@
 
 One home for the escape-level work so the pet mascot and inline images share it. Protocols
 in fidelity order: ``kitty`` (kitty, Ghostty, WezTerm), ``iterm`` (iTerm2, WezTerm),
-``sixel`` (xterm -ti vt340, foot, mlterm, …), ``unicode`` (24-bit half-blocks).
+``sixel`` (Windows Terminal >= 1.22, xterm -ti vt340, foot, mlterm, …), ``unicode`` (24-bit half-blocks).
 
 Inline images (:func:`render_inline_image`) use kitty Unicode placeholders and half-blocks, whose
 cells a line-based renderer can measure, plus iTerm2 images for a painter that reserves blank rows
-and draws over them (the classic CLI; Ink can't). Sixel terminals get half-blocks. PIL is
-imported lazily; a missing Pillow or an unreadable file yields ``None``.
+and draws over them, and sixel images the same way for sixel terminals (classic CLI only; Ink
+can't). PIL is imported lazily; a missing Pillow or an unreadable file yields ``None``.
 """
 
 from __future__ import annotations
@@ -17,10 +17,12 @@ import io
 import logging
 import os
 import re
+import subprocess
+import sys
 import warnings
 import zlib
 from dataclasses import dataclass, field
-from itertools import groupby
+from math import lcm
 from pathlib import Path
 from typing import Any
 
@@ -218,29 +220,74 @@ def encode_iterm(image, *, cols: int | None = None, rows: int | None = None) -> 
     return f"\x1b]1337;File=inline=1;size={buf.tell()};preserveAspectRatio=1;width={cols};height={rows}:{payload}\x07"
 
 
-def encode_sixel(image) -> str:
-    """DEC sixel via a compact hand-rolled encoder (Pillow has none); ≤255 adaptive colors, transparent pixels skipped."""
+# tmux 3.4 discards an entire DCS at 1 MiB, including the image. Each strip
+# is a complete, independently redrawable image and starts on a cell boundary.
+_TMUX_SIXEL_LIMIT = 1_000_000
+_SIXEL_RUN = re.compile(rb"(.)\1{3,}")
+
+
+def _sixel_repeat(match: re.Match[bytes]) -> bytes:
+    return b"!%d%s" % (match.end() - match.start(), match[1])
+
+
+def _sixel_band(pixels: bytes, width: int) -> bytes:
+    """One band of up to six scanlines. Visit each pixel once, skipping transparent index 255."""
+    planes: dict[int, bytearray] = {}
+    for start in range(0, len(pixels), width):
+        bit = 1 << (start // width)
+        for x, color in enumerate(pixels[start:start + width]):
+            if color == 255:
+                continue
+            if color not in planes:
+                planes[color] = bytearray(b"?" * width)
+            planes[color][x] += bit
+    return b"$".join(
+        b"#%d" % color + _SIXEL_RUN.sub(_sixel_repeat, plane.rstrip(b"?"))
+        for color, plane in planes.items()
+    )
+
+
+def _sixel_strips(image, cell_height: int | None = None) -> list[tuple[int, str]]:
+    """Return (row offset, DCS) pairs with one shared palette to avoid seams between strips."""
     from PIL import Image
 
-    pal = image.convert("RGB").quantize(colors=255, method=Image.MEDIANCUT)
+    pal = image.convert("RGB").quantize(colors=255, method=Image.Quantize.MEDIANCUT)
+    if "A" in image.getbands():
+        pal.paste(255, mask=image.getchannel("A").point(lambda a: 255 if a <= 32 else 0))
     palette = pal.getpalette() or []
-    px = pal.load()
-    alpha = image.getchannel("A").load()
+    colors = [round(v * 100 / 255) for v in palette[:255 * 3]]
+    registers = "".join(
+        f"#{i // 3};2;{colors[i]};{colors[i + 1]};{colors[i + 2]}" for i in range(0, len(colors), 3)
+    )
     w, h = pal.size
-    out = ["\x1bP0;1;0q", f'"1;1;{w:d};{h:d}']
-    used = sorted({px[x, y] for y in range(h) for x in range(w)})
-    for idx in used:  # color registers on a 0..100 scale
-        r, g, b = (palette[idx * 3 + c] if idx * 3 + c < len(palette) else 0 for c in range(3))
-        out.append(f'#{idx:d};2;{r * 100 // 255:d};{g * 100 // 255:d};{b * 100 // 255:d}')
+    data = pal.tobytes()
+    strips = []
+    step = lcm(cell_height, 6) if cell_height else h
+    parts: list[bytes] = []
+    origin = length = 0
 
-    for band in range(0, h, 6):
-        ys = range(band, min(band + 6, h))
-        for color_idx in used:
-            chars = [chr(63 + sum(1 << (y - band) for y in ys if alpha[x, y] > 32 and px[x, y] == color_idx)) for x in range(w)]
-            runs = ((ch, len(list(group))) for ch, group in groupby(chars))  # run-length: ``!<n><ch>`` for runs longer than 3
-            out.append(f'#{color_idx:d}' + "".join(f"!{n:d}{ch}" if n > 3 else ch * n for ch, n in runs) + "$")  # ``$`` = band CR
-        out.append("-")  # next band
-    return "".join(out) + "\x1b\\"
+    def finish(bottom: int) -> None:
+        head = f'\x1bP0;1;0q"1;1;{w};{bottom - origin}'
+        body = b"-".join(parts).decode("ascii")
+        strips.append((origin // (cell_height or 1), head + registers + body + "\x1b\\"))
+
+    for y in range(0, h, step):
+        block = b"-".join(
+            _sixel_band(data[row * w:(row + 6) * w], w) for row in range(y, min(y + step, h), 6)
+        )
+        if cell_height and parts and length + len(block) + len(registers) + 64 >= _TMUX_SIXEL_LIMIT:
+            finish(y)
+            parts.clear()
+            origin, length = y, 0
+        parts.append(block)
+        length += len(block) + 1
+    finish(h)
+    return strips
+
+
+def encode_sixel(image) -> str:
+    """One DEC sixel DCS for a direct terminal."""
+    return _sixel_strips(image)[0][1]
 
 
 # A single half-block cell: top pixel + bottom pixel as (r, g, b, a) tuples.
@@ -287,7 +334,7 @@ def encode_unicode(image, *, target_cols: int) -> str:
 # ── Inline images ────────────────────────────────────────────────────────────
 
 # Names accepted by ``display.inline_images``.
-_INLINE_IMAGE_MODES = ("auto", "kitty", "iterm", "unicode", "off")
+_INLINE_IMAGE_MODES = ("auto", "kitty", "iterm", "sixel", "unicode", "off")
 # The image files Pillow decodes: what the CLI and the TUI both draw (attachments and tool images).
 _RENDERABLE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp", ".tiff", ".tif", ".ico"})
 
@@ -304,18 +351,38 @@ _PIXELS_PER_CELL_PIXEL = 2
 _MAX_DECODE_PIXELS = 40_000_000
 
 
+def _tmux_supports_sixel() -> bool:
+    """Check attached clients at paint time. A pane can outlive its original terminal."""
+    pane = os.environ.get("TMUX_PANE")
+    if not pane:
+        return False
+    try:
+        clients = subprocess.check_output(
+            ["tmux", "list-clients", "-t", pane, "-F",
+             "#{client_cell_width} #{client_cell_height} #{client_termfeatures}"],
+            text=True, stderr=subprocess.DEVNULL, timeout=0.5,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    for line in clients.splitlines():
+        fields = line.split()
+        if (len(fields) == 3 and "sixel" in fields[2].split(",")
+                and all(n.isdecimal() and int(n) > 0 for n in fields[:2])):
+            return True
+    return False
+
+
 def resolve_inline_mode(
     configured: Any, *, graphics: bool = True, overlays: bool = False, detected: str | None = None
 ) -> str:
-    """Effective ``kitty``/``iterm``/``unicode``/``off`` for ``display.inline_images``.
+    """Effective ``kitty``/``iterm``/``sixel``/``unicode``/``off`` for ``display.inline_images``.
 
     ``graphics`` says the painter owns a real terminal it can send escapes to; ``overlays`` that
     it can reserve blank rows and paint a cell-pinned image over them (the classic CLI's
     scrollback can, Ink's re-laid-out frame can't). ``auto`` picks kitty placeholders where they
     paint (kitty, Ghostty), then iTerm2 images over reserved rows where the painter allows it
-    (iTerm2, WezTerm, Konsole), else half-blocks. tmux and GNU screen swallow both transmits,
-    so ``auto`` stays on half-blocks there. Pinning a protocol opts in: the classic CLI wraps its
-    transmits for tmux's ``allow-passthrough on``; the TUI and GNU screen send them unwrapped.
+    (iTerm2, WezTerm, Konsole), or sixel on Windows Terminal and native sixel tmux clients.
+    The classic CLI wraps pinned kitty and iTerm2 transmits for tmux passthrough.
 
     ``detected`` is a remote painter's own ``auto`` pick (``kitty``/``unicode``), made from its
     terminal's env: a shared gateway serves many clients, and its own env names none of them.
@@ -324,13 +391,16 @@ def resolve_inline_mode(
         return "off"
     mode = "auto" if configured in (None, True) else str(configured).strip().lower()
     mode = mode if mode in _INLINE_IMAGE_MODES else "auto"
-    if mode == "iterm" and not overlays:
+    if mode in ("iterm", "sixel") and not overlays:
         mode = "auto"
     if mode == "off":
         return "off"
     if mode == "unicode" or not graphics:
         return "unicode"
-    if mode in ("kitty", "iterm"):
+    if (overlays and detected is None and mode in ("auto", "sixel")
+            and os.environ.get("TMUX") and not os.environ.get("STY")):
+        return "sixel" if _tmux_supports_sixel() else "unicode"
+    if mode in ("kitty", "iterm", "sixel"):
         return mode
     if detected is not None:
         return "kitty" if detected == "kitty" else "unicode"
@@ -338,7 +408,11 @@ def resolve_inline_mode(
         return "unicode"
     if supports_kitty_placeholders():
         return "kitty"
-    return "iterm" if overlays and supports_iterm_images() else "unicode"
+    if overlays and supports_iterm_images():
+        return "iterm"
+    if overlays and os.environ.get("WT_SESSION") and os.environ.get("TERM_PROGRAM", "").lower() != "vscode":
+        return "sixel"
+    return "unicode"
 
 
 def local_image_path(candidate: Any) -> str | None:
@@ -400,6 +474,7 @@ class InlineImage:
     transmit: str = ""
     placeholder: list[str] = field(default_factory=list)
     cells: list[list[Cell]] = field(default_factory=list)
+    extra_strips: tuple[tuple[int, str], ...] = ()
 
 
 def _image_id(path: Path, cols: int, rows: int) -> int:
@@ -421,7 +496,49 @@ def _grid_for(width: int, height: int, *, max_cols: int, max_rows: int) -> tuple
     return cols, rows
 
 
-def _decode_preview(source: Path, *, max_cols: int, max_rows: int):
+def terminal_cell_pixels() -> tuple[int, int] | None:
+    """``(width, height)`` of one terminal cell in pixels from the tty's window size, or ``None``.
+
+    tmux scales from the pane grid to each client's own pixel dimensions.
+    """
+    try:
+        import fcntl
+        import struct
+        import termios
+    except ImportError:  # Windows: no fcntl
+        return None
+    for stream in (sys.stdout, sys.__stdout__):
+        if stream is None:
+            continue
+        try:
+            fd = stream.fileno()
+            rows, cols, xp, yp = struct.unpack("HHHH", fcntl.ioctl(fd, termios.TIOCGWINSZ, b"\0" * 8))
+        except (AttributeError, OSError, ValueError):
+            continue
+        if rows > 0 and cols > 0 and xp > 0 and yp > 0:
+            return max(1, xp // cols), max(1, yp // rows)
+    return None
+
+
+def _sixel_preview(image, cell: tuple[int, int]) -> InlineImage:
+    """Reserve the actual raster footprint, including the last partial six-pixel band in tmux."""
+    from PIL import Image
+
+    cw, ch = cell
+    tmux = os.environ.get("TMUX", "") != ""
+    strips = _sixel_strips(image, ch if tmux else None)
+    # tmux 3.4 retains fewer than ten images. For exceptionally noisy pictures even a
+    # single aligned block can exceed its DCS limit. Shrink only those previews.
+    while tmux and (len(strips) > 8 or any(len(data) >= _TMUX_SIXEL_LIMIT for _, data in strips)):
+        image.thumbnail((max(1, image.width * 3 // 4), max(1, image.height * 3 // 4)), Image.LANCZOS)
+        strips = _sixel_strips(image, ch)
+    cols = (image.width + cw - 1) // cw
+    band_height = ((image.height + 5) // 6) * 6 if tmux else image.height
+    rows = (band_height + ch - 1) // ch
+    return InlineImage(mode="sixel", cols=cols, rows=rows, transmit=strips[0][1], extra_strips=tuple(strips[1:]))
+
+
+def _decode_preview(source: Path, *, max_cols: int, max_rows: int, sixel_cell: tuple[int, int] | None = None):
     """``(image, cols, rows)``: *source* decoded no larger than its preview needs, upright, RGBA.
 
     The grid comes from the header size; JPEG decodes straight at the target scale (``draft``);
@@ -442,6 +559,12 @@ def _decode_preview(source: Path, *, max_cols: int, max_rows: int):
                 width, height = height, width
             cols, rows = _grid_for(width, height, max_cols=max_cols, max_rows=max_rows)
             box = (cols * CELL_W * _PIXELS_PER_CELL_PIXEL, rows * CELL_H * _PIXELS_PER_CELL_PIXEL)
+            if sixel_cell:
+                cw, ch = sixel_cell
+                max_height = min(2160, max_rows * ch)
+                if os.environ.get("TMUX"):
+                    max_height -= max_height % 6
+                box = min(3840, max_cols * cw), max(1, max_height)
             box = box[::-1] if swapped else box
             opened.draft("RGB", box)
             if opened.width * opened.height > _MAX_DECODE_PIXELS:
@@ -452,16 +575,23 @@ def _decode_preview(source: Path, *, max_cols: int, max_rows: int):
 
 
 def render_inline_image(path: str | Path, *, mode: str, max_cols: int, max_rows: int) -> InlineImage | None:
-    """Lay out the image at *path* for *mode* (``kitty``/``iterm``/``unicode``); ``None`` when it can't be shown.
+    """Lay out the image at *path* for *mode* (``kitty``/``iterm``/``sixel``/``unicode``); ``None`` when it can't be shown.
 
     ``iterm`` returns a ``transmit`` pinned to exactly ``cols``×``rows`` cells for a painter that
-    reserved those rows; it draws at the cursor and owns no text cells.
+    reserved those rows; it draws at the cursor and owns no text cells. ``sixel`` returns a
+    pixel-sized DCS and, for large images inside tmux, extra strips with their row offsets.
     """
-    if mode not in ("kitty", "iterm", "unicode") or max_cols < 1 or max_rows < 1:
+    if mode not in ("kitty", "iterm", "sixel", "unicode") or max_cols < 1 or max_rows < 1:
         return None
     try:
         source = Path(path)
-        image, cols, rows = _decode_preview(source, max_cols=max_cols, max_rows=max_rows)
+        cell = None
+        if mode == "sixel":
+            # WSL supplies no pixel fields outside tmux. Windows Terminal has a virtual 10×20 grid.
+            cell = terminal_cell_pixels() or ((10, 20) if os.environ.get("WT_SESSION") else (CELL_W, CELL_H))
+        image, cols, rows = _decode_preview(source, max_cols=max_cols, max_rows=max_rows, sixel_cell=cell)
+        if cell:
+            return _sixel_preview(image, cell)
         if mode == "unicode":
             return InlineImage(mode=mode, cols=cols, rows=rows, cells=downscale_cells(image, target_cols=cols, rows=rows))
         if mode == "iterm":
