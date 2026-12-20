@@ -1452,7 +1452,7 @@ A rate limit that names its reset (`Retry-After` or a `retry_after` body field) 
 
 `agent.auto_recovery_cycles` is the safety net *after* both the retries and the fallback chain are spent. When the failure is a transient outage (HTTP 5xx, an `overloaded`/529 response, a connect or read timeout) and no answer text has reached you yet, Hermes does not end the turn with "API failed after N retries" — it waits and tries again, up to this many cycles (default `5`), with a jittered 15/30/60/60/60 s schedule. A provider `Retry-After` header wins over the schedule (honoured up to 120 s). Every surface shows the same line while it waits — `⏳ Provider temporarily unavailable — retrying automatically in 30s (cycle 2/5); press Esc to stop` on the CLI/TUI/Desktop, a status bubble on messaging platforms (`send /stop to cancel`), a `hermes.status` SSE event on the API server, and a log line for cron jobs. Pressing Esc (or `/stop`) cancels the wait immediately. Fallback still comes first: with a fallback chain configured, exhaustion moves to the next provider as before, and the ladder only engages once the chain has nothing left. Authentication, billing, request-format, entitlement, content-policy and account-policy errors never enter the ladder. Set `0` to disable it.
 
-**Sharing a GPU with ComfyUI.** Hermes can wait before sending a turn to `ninfer` or a local model listed in `comfy_models`. Set the base URLs of your local services in the profile's `config.yaml`. Leave `ninfer_gpu_wait` empty to disable these checks (the default).
+**Sharing a GPU with ComfyUI.** Hermes can wait before sending a turn to `ninfer` or another local model sharing the GPU. Set the base URLs of your local services in the profile's `config.yaml`. Leave `ninfer_gpu_wait` empty to disable these checks (the default).
 
 ```yaml
 agent:
@@ -1469,6 +1469,20 @@ For standalone servers on the same GPU, add an optional mapping under `agent.nin
       llama/glimmer: glimmer
     restore_journal: /path/to/cliproxy-vram-restore.json
 ```
+
+To discover models automatically, give Hermes the path to the local proxy's YAML catalog, the proxy URLs your profile uses, and the OpenAI-compatible endpoints on the shared GPU. Place these keys alongside `comfy_urls` and `restore_journal` under `agent.ninfer_gpu_wait`.
+
+```yaml
+    proxy_catalog: /path/to/cliproxyapi/config.yaml
+    proxy_urls:
+      - http://127.0.0.1:8317
+    gpu_servers:
+      "http://windows:1234/v1": lmstudio
+      "http://windows:8092/v1": ninfer
+      "http://windows:8094/v1": glimmer
+```
+
+Hermes matches a direct server URL or looks up the requested model in `openai-compatibility` for a listed proxy. It detects changes to model names, aliases and prefixes on the next request. Ambiguous aliases and routes to other hosts stay independent. For models absent from the catalog, an exact instance ID in the handoff journal can also identify a pending restore. When a journal record includes an ID, only matching automatic routes wait for that instance. An explicit `comfy_models` mapping takes precedence and waits for the entire engine. Keep the catalog on the local machine and readable only by the account that needs it.
 
 Hermes reads the queue count from each ComfyUI `GET /prompt`. Standalone servers wait for the queue to empty and, if configured, for their engine to leave the restoration journal. This file is a JSON list of objects with an `engine` field. An outstanding restore blocks that engine until it completes or you cancel the wait. Without a readable journal only the queue check applies.
 

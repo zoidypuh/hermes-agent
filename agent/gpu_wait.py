@@ -1,14 +1,13 @@
 """Opt-in, read-only admission checks for model servers sharing a GPU with ComfyUI."""
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any
 
 import httpx
 
 from agent import turn_recovery
+from agent.gpu_routes import pending_models, resolve_route
 from agent.turn_recovery_autorecover import stop_hint
 
 
@@ -23,28 +22,32 @@ def _settings(agent: Any) -> dict:
     if not isinstance(config, dict):
         return {}
     model = getattr(agent, "model", "")
+    if not isinstance(model, str) or not model:
+        return {}
     if model == "ninfer":
         return config
     models = config.get("comfy_models")
-    engine = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
+    engine = models.get(model) if isinstance(models, dict) else None
+    identifiers = ()
     if not isinstance(engine, str) or not engine.strip():
-        return {}
-    # A standalone server has its own lifetime. nInfer's lock and load plan
-    # describe a different process and can stay blocked while this model is ready.
-    return {"comfy_urls": config.get("comfy_urls"), "engine": engine,
+        route = resolve_route(config, getattr(agent, "base_url", ""), model)
+        if route is None:
+            return {}
+        if route.engine == "ninfer":
+            return config
+        engine, identifiers = route.engine, route.identifiers
+    # nInfer's load lock is independent of other servers on the same GPU.
+    return {"comfy_urls": config.get("comfy_urls"), "engine": engine, "identifiers": identifiers,
             "restore_journal": config.get("restore_journal")}
 
 
-def _restore_pending(path: object, engine: str) -> bool:
-    if not isinstance(path, str) or not path:
-        return False
-    try:
-        entries = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return False
-    return isinstance(entries, list) and any(
-        isinstance(row, dict) and row.get("engine") == engine for row in entries
-    )
+def _restore_pending(config: dict, engine: str) -> bool:
+    identifiers = config.get("identifiers", ())
+    for entry in pending_models(config.get("restore_journal")):
+        if entry.engine == engine and (not identifiers or not entry.identifiers
+                                       or any(name in identifiers for name in entry.identifiers)):
+            return True
+    return False
 
 
 def _gpu_pressure(text: str) -> bool:
@@ -95,9 +98,10 @@ def _busy_reason(client: httpx.Client, config: dict) -> str:
             if type(remaining) is int and remaining > 0:
                 return "ComfyUI is rendering or has queued jobs"
 
-    if engine := config.get("engine"):
-        if _restore_pending(config.get("restore_journal"), engine):
-            return f"ComfyUI has not finished restoring {engine}"
+    engine = config.get("engine", "ninfer")
+    if _restore_pending(config, engine):
+        return f"ComfyUI has not finished restoring {engine}"
+    if engine != "ninfer":
         return ""
 
     base = config.get("controller_url")

@@ -126,3 +126,85 @@ def test_shared_model_waits_until_its_own_restore_finishes(tmp_path, monkeypatch
         assert result["final_response"] == "ready"
         assert len(primary.main_requests()) == 1 + int(race)
         assert "llama/glimmer" in str(notices.call_args_list[-1])
+
+
+def _auto_config(tmp_path, base_url):
+    return (
+        f"    proxy_catalog: '{tmp_path / 'routes.yaml'}'\n"
+        f"    proxy_urls: ['{base_url}']\n"
+        "    gpu_servers: {'http://windows:1234/v1': lmstudio}\n"
+        f"    restore_journal: '{tmp_path / 'pending.json'}'\n"
+    )
+
+
+def _catalog(tmp_path, alias):
+    (tmp_path / "routes.yaml").write_text(
+        "openai-compatibility:\n"
+        "  - name: windows\n"
+        "    prefix: lms\n"
+        "    base-url: http://windows:1234/v1\n"
+        f"    models: [{{name: local-raw, alias: {alias}}}]\n"
+        "  - name: mac\n"
+        "    prefix: lms\n"
+        "    base-url: http://mac:1234/v1\n"
+        "    models: [{name: remote-raw, alias: remote}]\n"
+    )
+
+
+def test_new_proxy_alias_waits_for_matching_gpu_model_only(tmp_path, monkeypatch):
+    _catalog(tmp_path, "old-name")
+    journal = tmp_path / "pending.json"
+    with FakeLLMServer([Text("ready")]) as primary:
+        agent = _agent(tmp_path, monkeypatch, primary, "lms/new-name", _auto_config(tmp_path, primary.base_url))
+        from agent.gpu_wait import _settings
+        assert not _settings(agent)
+        _catalog(tmp_path, "new-name")
+        waits = []
+
+        def wait(*args, **kwargs):
+            waits.append(len(primary.main_requests()))
+            assert len(waits) <= 2
+            items = [{"engine": "lmstudio", "id": "another"}]
+            if len(waits) == 1:
+                items.append({"engine": "lmstudio", "id": "local-raw"})
+            journal.write_text(json.dumps(items))
+
+        def get(client, url, **kwargs):
+            assert httpx.URL(url).path == "/prompt"
+            return httpx.Response(200, json={"exec_info": {"queue_remaining": int(not waits)}})
+
+        with patch.object(httpx.Client, "get", get), patch("agent.turn_recovery.interruptible_backoff_sleep", wait):
+            result = agent.run_conversation("hello")
+        assert waits == [0, 0]
+        assert result["final_response"] == "ready"
+        assert len(primary.main_requests()) == 1
+
+
+def test_gpu_catalog_separates_hosts_and_handles_uncatalogued_handoffs(tmp_path):
+    from types import SimpleNamespace
+
+    import hermes_yaml as yaml
+
+    from agent.gpu_wait import _settings
+
+    _catalog(tmp_path, "local")
+    proxy = "http://proxy:8327"
+    cfg = yaml.safe_load(_auto_config(tmp_path, proxy))
+    agent = SimpleNamespace(model="lms/remote", base_url=proxy + "/profile/v1", _ninfer_gpu_wait=cfg)
+    journal = tmp_path / "pending.json"
+    journal.write_text(json.dumps([{"engine": "lmstudio", "id": "lms/remote"},
+                                   {"engine": "new-engine", "id": "custom-model"}]))
+    assert not _settings(agent)
+    agent.model = "custom-model"
+    assert _settings(agent)["engine"] == "new-engine"
+    journal.write_text("not yet valid JSON")
+    assert not _settings(agent)
+    agent.model = "local"
+    assert _settings(agent)["engine"] == "lmstudio"
+    agent.base_url = "http://proxy:83270/v1"
+    assert not _settings(agent)
+    agent.base_url = "http://windows:1234/v1"
+    agent.model = "brand-new"
+    assert _settings(agent)["engine"] == "lmstudio"
+    agent.base_url = "http://mac:1234/v1"
+    assert not _settings(agent)
