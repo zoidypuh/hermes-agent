@@ -1,7 +1,9 @@
-"""Opt-in, read-only admission checks for nInfer on a shared GPU."""
+"""Opt-in, read-only admission checks for model servers sharing a GPU with ComfyUI."""
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -18,9 +20,31 @@ class GPUWait:
 
 def _settings(agent: Any) -> dict:
     config = getattr(agent, "_ninfer_gpu_wait", None)
-    if getattr(agent, "model", "") != "ninfer" or not isinstance(config, dict):
+    if not isinstance(config, dict):
         return {}
-    return config
+    model = getattr(agent, "model", "")
+    if model == "ninfer":
+        return config
+    models = config.get("comfy_models")
+    engine = models.get(model) if isinstance(models, dict) and isinstance(model, str) else None
+    if not isinstance(engine, str) or not engine.strip():
+        return {}
+    # A standalone server has its own lifetime. nInfer's lock and load plan
+    # describe a different process and can stay blocked while this model is ready.
+    return {"comfy_urls": config.get("comfy_urls"), "engine": engine,
+            "restore_journal": config.get("restore_journal")}
+
+
+def _restore_pending(path: object, engine: str) -> bool:
+    if not isinstance(path, str) or not path:
+        return False
+    try:
+        entries = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    return isinstance(entries, list) and any(
+        isinstance(row, dict) and row.get("engine") == engine for row in entries
+    )
 
 
 def _gpu_pressure(text: str) -> bool:
@@ -31,12 +55,21 @@ def _gpu_pressure(text: str) -> bool:
 
 
 def gpu_refusal(agent: Any, error: Exception) -> bool:
+    status = getattr(error, "status_code", None)
+    if status not in (500, 502, 503, 504) or not (config := _settings(agent)):
+        return False
     # CLIProxy can wrap a JSON upstream error in an auth_unavailable message.
-    return (
-        getattr(error, "status_code", None) == 503
-        and bool(_settings(agent))
-        and _gpu_pressure(f"{error} {getattr(error, 'body', '')}")
-    )
+    text = f"{error} {getattr(error, 'body', '')}".lower()
+    if status == 503 and _gpu_pressure(text):
+        return True
+    # A shared server can exit between admission and the proxy connecting.
+    # Only bypass the streaming replay when contention is actually confirmed.
+    if "engine" not in config or not any(marker in text for marker in (
+        "connection refused", "connection reset by peer", "i/o timeout", "model is loading",
+    )):
+        return False
+    with httpx.Client(timeout=1.5, trust_env=False) as client:
+        return bool(_busy_reason(client, config))
 
 
 def _get(client: httpx.Client, base: str, path: str) -> dict:
@@ -61,6 +94,11 @@ def _busy_reason(client: httpx.Client, config: dict) -> str:
             remaining = info.get("queue_remaining") if isinstance(info, dict) else None
             if type(remaining) is int and remaining > 0:
                 return "ComfyUI is rendering or has queued jobs"
+
+    if engine := config.get("engine"):
+        if _restore_pending(config.get("restore_journal"), engine):
+            return f"ComfyUI has not finished restoring {engine}"
+        return ""
 
     base = config.get("controller_url")
     if not isinstance(base, str) or not base:
@@ -122,5 +160,6 @@ def wait_for_gpu(
             reason = _busy_reason(client, config)
             if reason and reason != previous:
                 agent._emit_diagnostic_wait(f"⏳ {reason}. Waiting for the GPU")
-    agent._emit_diagnostic_status("Resuming the nInfer request.")
+    name = agent.model if "engine" in config else "nInfer"
+    agent._emit_diagnostic_status(f"Resuming the {name} request.")
     return GPUWait("continue")

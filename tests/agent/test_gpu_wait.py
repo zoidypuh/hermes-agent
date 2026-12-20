@@ -8,7 +8,7 @@ import pytest
 from tests.fakes.fake_llm_provider import FakeLLMServer, Raw, Text, write_hermes_home
 
 
-def _agent(tmp_path, monkeypatch, primary, model="ninfer"):
+def _agent(tmp_path, monkeypatch, primary, model="ninfer", extra_config=""):
     from run_agent import AIAgent
 
     home = write_hermes_home(tmp_path / ".hermes", primary.base_url)
@@ -17,7 +17,7 @@ def _agent(tmp_path, monkeypatch, primary, model="ninfer"):
         "  api_max_retries: 1",
         "  api_max_retries: 1\n  auto_recovery_cycles: 0\n"
         "  ninfer_gpu_wait:\n    controller_url: http://127.0.0.1:8092\n"
-        "    comfy_urls: [http://127.0.0.1:8189]",
+        "    comfy_urls: [http://127.0.0.1:8189]\n" + extra_config,
     ))
     monkeypatch.setenv("HERMES_HOME", str(home))
     return AIAgent(model=model, provider="custom", base_url=primary.base_url, api_key="fake-key",
@@ -88,3 +88,41 @@ def test_unavailable_monitors_do_not_block_or_leak_to_other_models(tmp_path, mon
         assert result["final_response"] == "ok"
         assert probe.call_count == (2 if model == "ninfer" else 0)
         assert len(primary.main_requests()) == 1
+
+
+@pytest.mark.parametrize("race", [False, True])
+def test_shared_model_waits_until_its_own_restore_finishes(tmp_path, monkeypatch, race):
+    journal = tmp_path / "pending.json"
+    config = (
+        "    comfy_models: {llama/glimmer: glimmer}\n"
+        f"    restore_journal: '{journal}'\n"
+    )
+    error = {"error": {"message": "dial tcp: connect: connection refused"}}
+    script = [Raw(body=json.dumps(error), status=502)] if race else []
+    with FakeLLMServer([*script, Text("ready")]) as primary:
+        agent = _agent(tmp_path, monkeypatch, primary, "llama/glimmer", config)
+        waits = []
+        probes = []
+
+        def get(client, url, **kwargs):
+            probes.append(httpx.URL(url).path)
+            busy = not waits and (not race or bool(primary.main_requests()))
+            return httpx.Response(200, json={"exec_info": {"queue_remaining": int(busy)}})
+
+        def wait(*args, **kwargs):
+            waits.append(len(primary.main_requests()))
+            # Once the queue drains, the server may still be restoring. An unrelated
+            # engine in the same journal must never hold this model.
+            assert len(waits) <= 2
+            engine = "glimmer" if len(waits) == 1 else "ninfer"
+            journal.write_text(json.dumps([{"engine": engine}]))
+
+        with patch.object(httpx.Client, "get", get), \
+                patch("agent.turn_recovery.interruptible_backoff_sleep", wait), \
+                patch.object(agent, "_emit_diagnostic_status") as notices:
+            result = agent.run_conversation("hello")
+        assert waits == [int(race)] * 2
+        assert set(probes) == {"/prompt"}
+        assert result["final_response"] == "ready"
+        assert len(primary.main_requests()) == 1 + int(race)
+        assert "llama/glimmer" in str(notices.call_args_list[-1])

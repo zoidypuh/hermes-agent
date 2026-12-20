@@ -1452,7 +1452,7 @@ A rate limit that names its reset (`Retry-After` or a `retry_after` body field) 
 
 `agent.auto_recovery_cycles` is the safety net *after* both the retries and the fallback chain are spent. When the failure is a transient outage (HTTP 5xx, an `overloaded`/529 response, a connect or read timeout) and no answer text has reached you yet, Hermes does not end the turn with "API failed after N retries" — it waits and tries again, up to this many cycles (default `5`), with a jittered 15/30/60/60/60 s schedule. A provider `Retry-After` header wins over the schedule (honoured up to 120 s). Every surface shows the same line while it waits — `⏳ Provider temporarily unavailable — retrying automatically in 30s (cycle 2/5); press Esc to stop` on the CLI/TUI/Desktop, a status bubble on messaging platforms (`send /stop to cancel`), a `hermes.status` SSE event on the API server, and a log line for cron jobs. Pressing Esc (or `/stop`) cancels the wait immediately. Fallback still comes first: with a fallback chain configured, exhaustion moves to the next provider as before, and the ladder only engages once the chain has nothing left. Authentication, billing, request-format, entitlement, content-policy and account-policy errors never enter the ladder. Set `0` to disable it.
 
-**Sharing a GPU with ComfyUI.** For the `ninfer` model you can let Hermes wait before sending a turn request. Set the base URLs of your local services in the profile's `config.yaml`. Leave `ninfer_gpu_wait` empty to disable these checks (the default).
+**Sharing a GPU with ComfyUI.** Hermes can wait before sending a turn to `ninfer` or a local model listed in `comfy_models`. Set the base URLs of your local services in the profile's `config.yaml`. Leave `ninfer_gpu_wait` empty to disable these checks (the default).
 
 ```yaml
 agent:
@@ -1462,7 +1462,17 @@ agent:
       - http://127.0.0.1:8188
 ```
 
-Hermes reads the queue count from each ComfyUI `GET /prompt`. When those queues are empty it checks the nInfer controller's `GET /status` and, for an unloaded model with automatic loading enabled, `GET /plan`. Use the controller URL even if chat traffic goes through a proxy. Either service can be omitted. These checks send no chat content and never unload models or cancel jobs.
+For standalone servers on the same GPU, add an optional mapping under `agent.ninfer_gpu_wait`. Each key is the exact model name Hermes sends to the proxy. Its value is the engine name recorded by the ComfyUI handoff.
+
+```yaml
+    comfy_models:
+      llama/glimmer: glimmer
+    restore_journal: /path/to/cliproxy-vram-restore.json
+```
+
+Hermes reads the queue count from each ComfyUI `GET /prompt`. Standalone servers wait for the queue to empty and, if configured, for their engine to leave the restoration journal. This file is a JSON list of objects with an `engine` field. An outstanding restore blocks that engine until it completes or you cancel the wait. Without a readable journal only the queue check applies.
+
+For `ninfer` alone, once the queues are empty Hermes checks the nInfer controller's `GET /status` and, for an unloaded model with automatic loading enabled, `GET /plan`. Use the controller URL even if chat traffic goes through a proxy. Either service can be omitted. These checks send no chat content and never unload models or cancel jobs.
 
 While a queue, GPU reservation, load, cooldown or memory check blocks the request, Hermes checks again every five seconds without spending API retries. A GPU-related 503 during startup can enter the same wait, including one wrapped by CLIProxy. The turn resumes automatically when the block clears. Press Esc or send `/stop` to cancel. There is no wait limit while a check keeps reporting contention. Unreachable or malformed status endpoints do not block requests on their own. Other models and unrelated failures keep their usual retry behavior.
 
