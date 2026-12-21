@@ -73,6 +73,22 @@ def test_transformed_reply_is_the_stored_and_replayed_text(db_agent, monkeypatch
     assert calls.count("transform_llm_output") == 1
 
 
+def test_goblin_speech_repair_is_persisted_once_without_terminal_redraw(db_agent, monkeypatch):
+    agent, db = db_agent
+    uid = "807c6dde-253f-4754-92f5-419b89319a6c"
+    monkeypatch.setattr("agent.skill_commands.build_preloaded_skills_prompt",
+                        lambda skills: ("Use a spoken envelope.", skills, []))
+    raw = f"```text\n[V uid={uid}]\n[sigh] [whisper]Eins. Zwei.[/whisper]\n[/V]\n```"
+    expected = raw.replace("[whisper]", "<whisper>").replace("[/whisper]", "</whisper>")
+    agent.client.chat.completions.create = _fake_completion(raw)
+    result = agent.run_conversation(f"[goblin mode='voice' uid={uid} tts=xai speech_tags=supported] Test")
+
+    assert result["final_response"] == expected
+    assert not result["response_transformed"]
+    assert result["messages"][-1]["content"] == expected
+    assert [r["content"] for r in transcript_rows(db, "sess-44239") if r["role"] == "assistant"] == [expected]
+
+
 def test_recovery_path_tail_row_carries_transformed_text(db_agent, monkeypatch):
     """A recovery ``break`` returns ``final_response`` with no closing assistant row; the row
     finalize_turn appends must be the transformed text, and the hook still fires once."""

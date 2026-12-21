@@ -21,6 +21,7 @@ from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from speech.synthesis.delivery import _origin, _section, _wrap_pcm_as_wav, _write_wav_bytes_as
+from speech.synthesis.xai_tags import EFFECTS, WRAPPERS as _XAI_WRAPPING_SPEECH_TAGS, normalize_xai_tags
 from hermes_cli.version_info import hermes_user_agent
 
 logger = logging.getLogger("tools.tts_tool")
@@ -231,13 +232,10 @@ def _generate_elevenlabs(text: str, output_path: str, tts_config: dict[str, Any]
 
 # --- xAI TTS (dedicated /v1/tts endpoint, not the OpenAI audio shape) ---
 _XAI_INLINE_SPEECH_TAGS = (
-    "pause", "long-pause", "hum-tune", "laugh", "chuckle", "giggle", "cry", "tsk",
+    "pause", "long-pause", "hum-tune", "laugh", "chuckle", "giggle", "cry",
     "tongue-click", "lip-smack", "breath", "inhale", "exhale", "sigh")
-_XAI_WRAPPING_SPEECH_TAGS = (
-    "soft", "whisper", "loud", "build-intensity", "decrease-intensity", "higher-pitch",
-    "lower-pitch", "slow", "fast", "sing-song", "singing", "laugh-speak", "emphasis")
 _XAI_SPEECH_TAG_RE = re.compile(
-    rf"(\[(?:{'|'.join(_XAI_INLINE_SPEECH_TAGS)})\]|</?(?:{'|'.join(_XAI_WRAPPING_SPEECH_TAGS)})>)",
+    rf"(\[(?:{'|'.join(sorted(EFFECTS))})\]|</?(?:{'|'.join(_XAI_WRAPPING_SPEECH_TAGS)})>)",
     flags=re.IGNORECASE)
 _XAI_FIRST_SENTENCE_RE = re.compile(r"^(.{12,120}?[.!?…])\s+(?=\S)", flags=re.DOTALL)
 
@@ -246,29 +244,29 @@ def _apply_xai_auto_speech_tags(text: str) -> str:
     """Add xAI speech tags: a conservative local pass ([pause] between paragraphs / after the first
     sentence), then — only when the text carried no explicit tags — an auxiliary-model rewrite
     with the richer xAI tag set, falling back to the locally tagged text on any failure."""
-    clean = text.strip()
+    clean = normalize_xai_tags(text).strip()
     if not clean:
-        return text
+        return clean
     local = re.sub(r"\s*\n\s*", " ", re.sub(r"\n\s*\n+", " [pause] ", clean))
     if not _XAI_SPEECH_TAG_RE.search(local):
         local = _XAI_FIRST_SENTENCE_RE.sub(r"\1 [pause] ", local, count=1)
     local = re.sub(r"\s{2,}", " ", local).strip()
-    if _XAI_SPEECH_TAG_RE.search(clean):  # explicit user/model tags are trusted as-is
+    if _XAI_SPEECH_TAG_RE.search(clean):  # preserve explicitly composed performances
         return local
     system_prompt = (
         "You rewrite transcripts for the xAI /v1/tts endpoint by inserting "
         "expressive speech tags.\n\n"
         "Valid inline tags (use as `[tag]`): " + ", ".join(_XAI_INLINE_SPEECH_TAGS) + ".\n"
-        "Valid wrapping tags (use as `[tag]...[/tag]`): " + ", ".join(_XAI_WRAPPING_SPEECH_TAGS) + ".\n\n"
+        "Valid phrase wrappers (use as <tag>...</tag>): " + ", ".join(_XAI_WRAPPING_SPEECH_TAGS) + ".\n\n"
         + _TAG_REWRITE_RULES +
-        "- Use inline `[tag]` for short modifiers (laughs, sighs, pause, etc.).\n"
-        "- Use wrapping `[tag]...[/tag]` for sustained effects (whisper, soft, slow, fast, loud, etc.).\n"
-        "- Do not use angle-bracket tags like `<tag>...</tag>` — xAI uses BBCode-style closing tags with `[/tag]`.\n"
-        "- Do not use SSML.\n"
+        "- Use a single square-bracket effect for a sound, such as [laugh] or [sigh].\n"
+        "- Use paired angle brackets around spoken words: <whisper>Listen.</whisper> or <soft>Hello.</soft>.\n"
+        "- Close each phrase before starting another. Never nest wrappers or use SSML.\n"
         + _TAG_REWRITE_TAIL)
-    return _rewrite_with_auxiliary_model(
+    tagged = _rewrite_with_auxiliary_model(
         system_prompt, f"TRANSCRIPT TO TAG:\n{local}", local, label="xAI TTS", fallback_label="locally-tagged text", level=logging.DEBUG,
     )
+    return normalize_xai_tags(tagged) or local
 
 
 def _clamped_number(raw: Any, cast, lo, hi):
@@ -302,6 +300,8 @@ def _generate_xai_tts(text: str, output_path: str, tts_config: dict[str, Any]) -
     auto_speech_tags = xai_config.get("auto_speech_tags", xai_config.get("speech_tags"))
     if _config_bool(auto_speech_tags, DEFAULT_XAI_AUTO_SPEECH_TAGS):
         text = _apply_xai_auto_speech_tags(text)
+    else:
+        text = normalize_xai_tags(text)
     # ``tts.xai.<knob>`` overrides global ``tts.<knob>``; out-of-range values are clamped into the
     # API's band rather than 400ing the request.
     speed = _clamped_number(xai_config.get("speed", tts_config.get("speed")), float,

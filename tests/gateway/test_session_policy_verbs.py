@@ -67,6 +67,11 @@ async def test_session_reasoning_mutation_is_the_next_turns_reasoning(tmp_path, 
         assert after['system_prompt'] == frozen_prompt
         # Durable: a restarted owner restores the new level from the receipt.
         assert json.loads(db.bindings.receipt(ref.session_id).policy['config_json'])['agent']['reasoning_effort'] == 'high'
+        disabled = await owner.dispatch(_mutation(db, ref, 'disable', 'reasoning', {'effort': 'off'}))
+        assert 'result' in disabled, disabled
+        assert policy_for_source(authority.runner, live.source).reasoning_config == {'enabled': False}
+        info = await owner.dispatch({'id': 3, 'method': 'session.info', 'params': {'session_id': ref.session_id}})
+        assert info['result']['reasoning_effort'] == 'none'
         bad = await owner.dispatch(_mutation(db, ref, 'r2', 'reasoning', {'effort': 'hgih'}))
         assert bad['error']['data']['reason'] == 'invalid_params'
     finally:

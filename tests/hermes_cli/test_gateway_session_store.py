@@ -96,6 +96,15 @@ def test_resume_attaches_and_unknown_target_is_left_to_mains_not_found_path(stor
     assert db.open_session(cli("missing", resumed=True)) is None
 
 
+def test_reasoning_change_includes_the_live_generation(store):
+    db, client = store
+    current = dict(snapshot('local-old'), execution_generation=7)
+    db._mutate('local-old', 'reasoning', {'effort': 'off'}, current)
+    method, params = client.calls[-1]
+    assert method == 'session.mutate'
+    assert params['expected_generation'] == 7
+
+
 def test_title_rename_delete_and_detach_are_gateway_verbs(store):
     db, client = store
     db.open_session(cli("local-old", resumed=True))

@@ -100,7 +100,7 @@ _FAST_TIERS = {
 # the keys resolve under ``cli.commands.reasoning.*`` at call time.
 _REASONING_TOGGLES = {
     **dict.fromkeys(("show", "on"), ("show_reasoning", True, "headline_on", "note_show")),
-    **dict.fromkeys(("hide", "off"), ("show_reasoning", False, "headline_off", None)),
+    "hide": ("show_reasoning", False, "headline_off", None),
     **dict.fromkeys(("full", "all"), ("reasoning_full", True, "headline_full", "note_full")),
     **dict.fromkeys(("clamp", "collapse", "short"), ("reasoning_full", False, "headline_clamped", None)),
 }

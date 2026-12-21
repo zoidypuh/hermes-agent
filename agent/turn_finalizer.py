@@ -14,6 +14,7 @@ from typing import Any, Callable, List, Optional, Tuple
 
 from agent.codex_responses_adapter import _summarize_user_message_for_log
 from agent.delegation_context import is_dispatcher_owned_worker_context
+from agent.goblin_clarify import normalize_spoken_reply
 from agent.interrupt_control import interrupted_during_api_call_reason
 from agent.turn_failure_copy import exit_reason_failure, stamp_failure
 from agent.context_compressor import _DB_PERSISTED_MARKER
@@ -564,7 +565,9 @@ def apply_llm_output_transform(
     if rewrite:
         pre_transform, final_response, transformed = final_response, rewrite, True
     agent._llm_output_transform = (turn_id, transformed, pre_transform)
-    return final_response, transformed, pre_transform
+    # Formatting is part of delivery, not a plugin replacement. Reporting a
+    # replacement would make the CLI print a second complete voice envelope.
+    return normalize_spoken_reply(agent, final_response), transformed, pre_transform
 
 
 HELD_TRANSFORM_FAILED_REPLY = "This reply was withheld: the plugin that rewrites replies in this session failed."

@@ -56,6 +56,11 @@ class Pruner:
         A ref rewrite that ran without it leaves a marker so the next prune reclaims."""
         self._git(["reflog", "expire", "--expire=now", "--all"])
         self._git(["gc", "--prune=now", "--quiet"], timeout=self.timeout * 3)
+        # After the final ref expires, Git can skip rewriting an empty commit graph
+        # and leave its old cache pointing at objects just collected by gc.
+        graph = self.store / "objects" / "info" / "commit-graph"
+        if graph.is_file() and not self._git(["rev-list", "--all", "--max-count=1"]):
+            graph.unlink(missing_ok=True)
         # Bare stores must remain usable when gc packs all refs.
         for name in ("refs/heads", "branches"):
             (self.store / name).mkdir(parents=True, exist_ok=True)

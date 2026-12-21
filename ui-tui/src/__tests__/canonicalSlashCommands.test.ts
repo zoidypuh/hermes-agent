@@ -434,11 +434,16 @@ it('session /reasoning <level> is the owner\'s fenced reasoning mutation (B14); 
 
   slash('/reasoning high')
   await flush()
+  slash('/reasoning off')
+  await flush()
   slash('/reasoning show')
   await flush()
 
   expect(request).toHaveBeenCalledWith('session.mutate', expect.objectContaining({
     session_id: 'owner', operation: 'reasoning', payload: { effort: 'high' }, expected_revision: 7, expected_generation: 3
+  }))
+  expect(request).toHaveBeenCalledWith('session.mutate', expect.objectContaining({
+    session_id: 'owner', operation: 'reasoning', payload: { effort: 'off' }
   }))
   expect(request).toHaveBeenCalledWith('config.set', { key: 'reasoning', session_id: 'owner', value: 'show' })
 

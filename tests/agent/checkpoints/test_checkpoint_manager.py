@@ -1038,6 +1038,16 @@ class TestPruneCheckpointsLegacy:
 class TestPruneCheckpointsV2:
     """v2 pruning walks the shared store's projects/ metadata."""
 
+    def test_pruning_last_checkpoint_leaves_a_valid_empty_store(self, mgr, work_dir, checkpoint_base):
+        assert mgr.ensure_checkpoint(str(work_dir))
+        store = _store_path(checkpoint_base)
+        assert _run_git(["commit-graph", "write", "--reachable"], store, str(work_dir))[0]
+        work_dir.rename(work_dir.with_name("moved-project"))
+        result = prune_checkpoints(retention_days=0, delete_orphans=True, checkpoint_base=checkpoint_base)
+        assert result["deleted_orphan"] == 1 and result["errors"] == 0
+        ok, _, err = _run_git(["fsck", "--connectivity-only"], store, str(checkpoint_base))
+        assert ok, err
+
     def test_deletes_orphan_project_entry(self, tmp_path, monkeypatch):
         base = get_hermes_home() / "checkpoints"
 

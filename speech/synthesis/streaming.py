@@ -22,6 +22,7 @@ from tools.tool_backend_helpers import resolve_openai_audio_api_key
 from tools.tts_tool import _get_provider, _load_tts_config
 from speech.synthesis.plugins import _plugin_pcm_streaming_provider, _plugin_voice_kwargs
 from speech.synthesis.providers import DEFAULT_XAI_SAMPLE_RATE
+from speech.synthesis.xai_tags import normalize_xai_tags
 
 logger = logging.getLogger(__name__)
 
@@ -424,7 +425,7 @@ class XAIStreamer(StreamingTTSProvider):
 
     def stream(self, text: str) -> Iterator[bytes]:
         # The per-sentence byte cap is enforced once, pump-side (``_pump``), before enqueueing.
-        yield from self._queued_frames(text)
+        yield from self._queued_frames(normalize_xai_tags(text))
 
     # -- async→sync bridge -------------------------------------------------
 

@@ -43,7 +43,7 @@ _GATEWAY_OWNED = frozenset({
     "maybe_auto_prune_and_vacuum", "set_meta", "update_token_counts", "close",
 })
 # Mutations the owner refuses without the execution generation they were read at.
-_GENERATION_FENCED = frozenset({"delete", "rewind", "reset", "branch", "model", "compress", "workspace"})
+_GENERATION_FENCED = frozenset({"delete", "rewind", "reset", "branch", "model", "reasoning", "compress", "workspace"})
 _COUNTED_REPAIRS = frozenset({"prune_empty_ghost_sessions", "finalize_orphaned_compression_sessions"})
 # Launch options main's ``cli.main`` takes that are creation policy on the gateway session.
 _LAUNCH_POLICY = ("model", "provider", "toolsets", "reasoning", "api_key", "base_url", "max_turns",

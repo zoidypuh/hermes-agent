@@ -38,7 +38,7 @@ def _settings(agent: Any) -> dict:
         engine, identifiers = route.engine, route.identifiers
     # nInfer's load lock is independent of other servers on the same GPU.
     return {"comfy_urls": config.get("comfy_urls"), "engine": engine, "identifiers": identifiers,
-            "restore_journal": config.get("restore_journal")}
+            "restore_journal": config.get("restore_journal"), "gpu_servers": config.get("gpu_servers")}
 
 
 def _restore_pending(config: dict, engine: str) -> bool:
@@ -88,6 +88,42 @@ def _get(client: httpx.Client, base: str, path: str) -> dict:
     return {}
 
 
+def _server_root(url: str) -> str:
+    base = url.rstrip("/")
+    return base[:-3].rstrip("/") if base.endswith("/v1") else base
+
+
+def _model_resident(client: httpx.Client, config: dict) -> bool:
+    """True only when this engine's own model is confirmed loaded on the shared GPU.
+
+    ComfyUI also runs remote API nodes (e.g. Grok video) that never take local
+    VRAM, so a non-empty ComfyUI queue alone does not mean the GPU is gone.
+    Unknown or unreachable status returns False and keeps the old wait.
+    """
+    engine = config.get("engine", "ninfer")
+    if engine == "ninfer":
+        base = config.get("controller_url")
+        return isinstance(base, str) and bool(base) and _get(client, base, "/status").get("loaded") is True
+    servers = config.get("gpu_servers")
+    if not isinstance(servers, dict):
+        return False
+    for url, name in servers.items():
+        if not isinstance(url, str) or not isinstance(name, str) or name.strip() != engine:
+            continue
+        root = _server_root(url)
+        if engine == "glimmer":
+            # The standalone llama-server only answers /health with ok while loaded.
+            if _get(client, root, "/health").get("status") == "ok":
+                return True
+        elif engine == "lmstudio":
+            rows = _get(client, root, "/api/v0/models").get("data")
+            ids = config.get("identifiers", ())
+            for row in rows if isinstance(rows, list) else ():
+                if isinstance(row, dict) and row.get("state") == "loaded" and (not ids or row.get("id") in ids):
+                    return True
+    return False
+
+
 def _busy_reason(client: httpx.Client, config: dict) -> str:
     # Only /prompt's count is needed. /queue would expose the entire workflow.
     urls = config.get("comfy_urls")
@@ -96,10 +132,13 @@ def _busy_reason(client: httpx.Client, config: dict) -> str:
             info = _get(client, base, "/prompt").get("exec_info")
             remaining = info.get("queue_remaining") if isinstance(info, dict) else None
             if type(remaining) is int and remaining > 0:
-                return "ComfyUI is rendering or has queued jobs"
+                # Remote API jobs leave the local model resident; only wait if it is gone.
+                if not _model_resident(client, config):
+                    return "ComfyUI is rendering or has queued jobs"
+                break
 
     engine = config.get("engine", "ninfer")
-    if _restore_pending(config, engine):
+    if _restore_pending(config, engine) and not _model_resident(client, config):
         return f"ComfyUI has not finished restoring {engine}"
     if engine != "ninfer":
         return ""

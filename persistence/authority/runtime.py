@@ -84,7 +84,7 @@ def _text(value: Any) -> str:
 def _reasoning_level(value: str) -> bool:
     """A string level ``hermes_constants.parse_reasoning_effort`` accepts."""
     effort = value.strip().lower()
-    return effort in {"none", "false", "disabled"} or effort in _REASONING_EFFORTS
+    return effort in {"none", "off", "false", "disabled"} or effort in _REASONING_EFFORTS
 
 
 def mutation_receipt_key(principal_id: str, session_id: str, request_id: str, *, operation: str, payload: Mapping[str, Any], expected_revision: int | None, expected_generation: int | None = None) -> tuple[str, str]:

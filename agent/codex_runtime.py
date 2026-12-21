@@ -782,7 +782,7 @@ def _transform_codex_reply(agent, turn, turn_id: Any) -> dict[str, Any]:
     final, transformed, pre_transform = apply_llm_output_transform(agent, turn.final_text, turn_id=turn_id)
     rows = [m for m in turn.projected_messages or [] if m.get("role") == "assistant" and m.get("content")]
     final_row = next((m for m in reversed(rows) if m.get("content") == turn.final_text), None)
-    if transformed and final_row is not None:
+    if final_row is not None and (transformed or final != turn.final_text):
         final_row["content"] = final
     for message in rows if held else ():
         if message is not final_row and not message.get("display_kind"):

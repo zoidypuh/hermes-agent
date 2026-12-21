@@ -108,7 +108,7 @@ _NATIVE_SLASH_COMMAND_SPECS: tuple = (
      (("effort", str, "", "platform.discord.command.reasoning.arg_effort",
        # One `/reasoning <arg>` handler; Discord has no free-text subcommand, so list every value.
        # Choice labels are (key-or-literal, value); bare level names are identifiers, not prose.
-       (("platform.discord.command.reasoning.choice_none", "none"), ("minimal", "minimal"), ("low", "low"),
+       (("platform.discord.command.reasoning.choice_none", "none"), ("off", "off"), ("minimal", "minimal"), ("low", "low"),
         ("medium", "medium"), ("high", "high"), ("xhigh", "xhigh"), ("max", "max"),
         ("platform.discord.command.reasoning.choice_ultra", "ultra"), ("platform.discord.command.reasoning.choice_reset", "reset"),
         ("platform.discord.command.reasoning.choice_show", "show"), ("platform.discord.command.reasoning.choice_hide", "hide"))),),

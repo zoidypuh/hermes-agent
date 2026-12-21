@@ -170,7 +170,7 @@ def test_new_proxy_alias_waits_for_matching_gpu_model_only(tmp_path, monkeypatch
             journal.write_text(json.dumps(items))
 
         def get(client, url, **kwargs):
-            assert httpx.URL(url).path == "/prompt"
+            # A busy queue now also probes whether the LM Studio model is still resident.
             return httpx.Response(200, json={"exec_info": {"queue_remaining": int(not waits)}})
 
         with patch.object(httpx.Client, "get", get), patch("agent.turn_recovery.interruptible_backoff_sleep", wait):
@@ -208,3 +208,76 @@ def test_gpu_catalog_separates_hosts_and_handles_uncatalogued_handoffs(tmp_path)
     assert _settings(agent)["engine"] == "lmstudio"
     agent.base_url = "http://mac:1234/v1"
     assert not _settings(agent)
+
+
+# --- LAR-99: remote ComfyUI jobs must not park a model that is still resident ---
+
+def _remote_config(tmp_path, engine_url, engine):
+    return {
+        "comfy_urls": ["http://127.0.0.1:8189"],
+        "engine": engine,
+        "identifiers": (),
+        "restore_journal": str(tmp_path / "pending.json"),
+        "gpu_servers": {engine_url: engine, "http://100.79.30.18:8092/v1": "ninfer"},
+        "controller_url": "http://127.0.0.1:8092",
+    }
+
+
+@pytest.mark.parametrize("engine,url,ready_path,ready_body", [
+    ("glimmer", "http://100.79.30.18:8094/v1", "/health", {"status": "ok"}),
+    ("ninfer", "http://100.79.30.18:8092/v1", "/status", {"loaded": True}),
+    ("lmstudio", "http://100.79.30.18:1234/v1", "/api/v0/models",
+     {"data": [{"id": "qwen4-35b-a3b", "state": "loaded"}]}),
+])
+@pytest.mark.parametrize("resident", [True, False])
+def test_comfy_queue_only_parks_when_local_model_is_unloaded(tmp_path, engine, url, ready_path, ready_body, resident):
+    from agent.gpu_wait import _busy_reason
+
+    config = _remote_config(tmp_path, url, engine)
+    seen = []
+
+    def get(client, path, **kwargs):
+        seen.append(httpx.URL(path).path)
+        if httpx.URL(path).path == "/prompt":
+            return httpx.Response(200, json={"exec_info": {"queue_remaining": 1}})
+        if httpx.URL(path).path == ready_path and resident:
+            return httpx.Response(200, json=ready_body)
+        raise httpx.ConnectError("unloaded")
+
+    with httpx.Client() as client, patch.object(httpx.Client, "get", get):
+        reason = _busy_reason(client, config)
+    assert seen[0] == "/prompt" and ready_path in seen
+    assert reason == ("" if resident else "ComfyUI is rendering or has queued jobs")
+
+
+def test_restore_pending_does_not_park_a_model_that_is_already_loaded(tmp_path):
+    from agent.gpu_wait import _busy_reason
+
+    config = _remote_config(tmp_path, "http://100.79.30.18:8094/v1", "glimmer")
+    journal = tmp_path / "pending.json"
+    journal.write_text(json.dumps([{"engine": "glimmer", "id": "glimmer"}]))
+    loaded = {"value": True}
+
+    def get(client, path, **kwargs):
+        if httpx.URL(path).path == "/prompt":
+            return httpx.Response(200, json={"exec_info": {"queue_remaining": 0}})
+        assert httpx.URL(path).path == "/health"
+        if loaded["value"]:
+            return httpx.Response(200, json={"status": "ok"})
+        raise httpx.ConnectError("unloaded")
+
+    with httpx.Client() as client, patch.object(httpx.Client, "get", get):
+        assert _busy_reason(client, config) == ""
+        loaded["value"] = False
+        assert _busy_reason(client, config) == "ComfyUI has not finished restoring glimmer"
+
+
+def test_glimmer_settings_carry_gpu_servers_for_residency_probe(tmp_path):
+    from types import SimpleNamespace
+
+    from agent.gpu_wait import _settings
+
+    cfg = {"comfy_urls": ["http://127.0.0.1:8189"], "comfy_models": {"llama/glimmer": "glimmer"},
+           "gpu_servers": {"http://100.79.30.18:8094/v1": "glimmer"}}
+    agent = SimpleNamespace(model="llama/glimmer", base_url="http://127.0.0.1:8327/kira/v1", _ninfer_gpu_wait=cfg)
+    assert _settings(agent)["gpu_servers"] == cfg["gpu_servers"]

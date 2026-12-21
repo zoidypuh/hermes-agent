@@ -6,6 +6,8 @@ import uuid
 from urllib.request import Request, urlopen
 from urllib.parse import urlencode
 
+from speech.synthesis.xai_tags import normalize_xai_tags
+
 
 def bind_request(agent, message, *, turn_id=None):
     vars(agent).pop("_goblin_request", None)
@@ -13,13 +15,18 @@ def bind_request(agent, message, *, turn_id=None):
         return
     if not isinstance(message, str):
         return
-    compact = re.match(r"\A\[goblin mode='(text|voice)' uid=([0-9a-f-]{36})(?: tts=(?:xai|openai) speech_tags=(?:supported|omit))?\](?:\s|$)", message)
+    compact = re.match(r"\A\[goblin mode='(text|voice)' uid=([0-9a-f-]{36})(?: tts=(xai|openai) speech_tags=(supported|omit))?\](?:\s|$)", message)
     if compact:
         try:
             uid = str(uuid.UUID(compact[2]))
         except ValueError:
             return
-        agent._goblin_request = {"uid": uid, "mode": compact[1], "agent_id": "", "url": "", "turn_id": turn_id}
+        agent._goblin_request = {
+            "uid": uid, "mode": compact[1], "agent_id": "", "url": "", "turn_id": turn_id,
+            "xai_speech": compact[3] == "xai" and compact[4] == "supported",
+        }
+        if compact[1] == "voice" and agent._goblin_request["xai_speech"]:
+            agent._goblin_request["voice_stream"] = VoiceEnvelopeStream(uid)
         return
     match = re.match(r"\A\[Goblin request ([^\]\r\n]+)\](?:\s|$)", message)
     if not match:
@@ -40,6 +47,58 @@ def bind_request(agent, message, *, turn_id=None):
     if url and not re.fullmatch(r"https?://[A-Za-z0-9.:-]+", url):
         return
     agent._goblin_request = {"uid": uid, "agent_id": fields["agent"], "url": url, "turn_id": turn_id}
+
+
+class VoiceEnvelopeStream:
+    """Keep [V] transport literal and emit complete phrases to the terminal and speech observer."""
+
+    def __init__(self, uid):
+        self.marker = f"[V uid={uid}]"
+        self.tail = ""
+        self.inside = False
+        self.pending = []
+
+    def feed(self, text):
+        prefix = ""
+        if not self.inside:
+            # The marker itself may have crossed several provider deltas.
+            seen = self.tail + text
+            self.tail = seen[-len(self.marker):]
+            _, found, body = seen.partition(self.marker)
+            if not found:
+                return text
+            self.inside = True
+            self.tail = ""
+            prefix, text = text[:len(text) - len(body)], body
+        # While waiting for a closer, avoid rescanning spoken words on every token.
+        if self.pending and "]" not in text and ">" not in text:
+            self.pending.append(text)
+            return prefix
+        if self.pending:
+            text = "".join(self.pending) + text
+            self.pending.clear()
+        body, end, rest = text.partition("[/V]")
+        spoken = normalize_xai_tags(body, partial=not end)
+        if end:
+            self.inside = False
+        elif body and not spoken:
+            self.pending.append(body)
+        return prefix + spoken + end + rest
+
+
+def normalize_spoken_reply(agent, text):
+    """Repair only the current xAI answer, keeping the transport and any appendix intact."""
+    route = vars(agent).get("_goblin_request")
+    if not route or not route.get("xai_speech") or not isinstance(text, str):
+        return text
+    if route["mode"] == "text":
+        return normalize_xai_tags(text)
+    # A fenced voice envelope is transport, not a Markdown code example.
+    before, opening, rest = text.partition(f"[V uid={route['uid']}]")
+    body, closing, after = rest.partition("[/V]")
+    if not opening or not closing:
+        return text
+    return before + opening + normalize_xai_tags(body) + closing + after
 
 
 def clear_request(agent, turn_id):

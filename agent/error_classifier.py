@@ -1046,6 +1046,14 @@ def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     welcome = _nous_welcome_tier(c)
     if welcome is not None:
         return welcome
+    # xAI's plain-string refusal can arrive directly or wrapped as a CLIProxy HTTP error.
+    if status == 403:
+        payload = _error_payload(c.body)
+        wrapped = str(payload.get("message") or "").partition("HTTP 403:")[2].strip()
+        refused = (_json_dict(wrapped) or payload)
+        if (refused.get("code") == "permission-denied" and
+                str(refused.get("error") or "").strip().casefold() == "i'm sorry, i can't help with that request."):
+            return _v(_R.content_policy_blocked, retryable=False, should_fallback=False)
     # Safety refusal before status classification so a 400 block isn't downgraded
     # to format_error and a status-less block isn't left retryable (#18028).
     if any(p in msg for p in _CONTENT_POLICY_BLOCKED_PATTERNS) or _is_gemini_prompt_block(c.error):

@@ -23,11 +23,11 @@ def _request_reasoning_config(model_options: Any) -> Optional[dict[str, Any]]:
         effort = reasoning.get("effort")
     effort = model_options.get("reasoning_effort", effort)
     effort_norm = str(effort).strip().lower() if effort is not None else ""
-    if enabled is False or effort_norm == "none":
+    if enabled is False or effort_norm in {"none", "off"}:
         return {"enabled": False}
     from gateway.platforms.api_server import _REASONING_EFFORTS
 
-    if effort_norm in _REASONING_EFFORTS and effort_norm != "none":
+    if effort_norm in _REASONING_EFFORTS:
         return {"enabled": True, "effort": effort_norm}
     if enabled is True:
         return {"enabled": True}

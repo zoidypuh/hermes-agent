@@ -29,5 +29,9 @@ class TestRequestReasoningFullLadder:
         )
         assert out == {"enabled": True, "effort": "ultra"}
 
+    def test_off_disables_in_both_request_shapes(self):
+        for options in ({"reasoning_effort": "off"}, {"reasoning": {"effort": "OFF"}}):
+            assert _request_reasoning_config(options) == {"enabled": False}
+
     def test_unknown_level_still_ignored(self):
         assert _request_reasoning_config({"reasoning_effort": "turbo"}) is None

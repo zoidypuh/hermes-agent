@@ -15,12 +15,11 @@ import threading
 from typing import Callable
 
 
-_SQUARE_WRAPPERS = frozenset({
-    "soft", "whisper", "loud", "emphasis", "slow", "fast", "higher-pitch",
-    "lower-pitch", "build-intensity", "decrease-intensity", "sing-song",
-    "singing", "laugh-speak",
-})
-_STANDALONE_ANGLE_TAGS = frozenset({"br", "break", "laugh", "breath", "sigh"})
+from speech.synthesis.xai_tags import EFFECTS, WRAPPERS, normalize_xai_tags
+
+
+_SQUARE_WRAPPERS = frozenset(WRAPPERS)
+_STANDALONE_ANGLE_TAGS = EFFECTS | {"br", "break"}
 _TAG = re.compile(r"\s*(/?)\s*([A-Za-z][\w:-]*)(?:\s+.*?)?\s*(/?)\s*\Z", re.DOTALL)
 _IDENTITY = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 
@@ -68,7 +67,8 @@ class LiteralClauseBuffer:
             if kind == "[":
                 self._effect_pending = True
             return
-        key = (kind, name)
+        # A mixed-delimiter pair still denotes the same xAI phrase.
+        key = ("<" if name in _SQUARE_WRAPPERS else kind, name)
         if closing:
             if self._wrappers and self._wrappers[-1] == key:
                 self._wrappers.pop()
@@ -369,7 +369,7 @@ class BetaClauseDelivery:
         try:
             result = self._transport.one_shot({"agent_id": self._identity["agent_id"],
                                               "message_id": self._identity["message_id"],
-                                              "expected_tts": self._identity["tts"], "text": final_text})
+                                              "expected_tts": self._identity["tts"], "text": normalize_xai_tags(final_text)})
             with self._condition:
                 if result.get("accepted") is False:
                     self._uncertain = False
@@ -425,7 +425,7 @@ class BetaClauseDelivery:
         return self._guard()
 
     def _send_clause(self, text: str) -> None:
-        result = self._post("chunk", seq=self._sequence, text=text)
+        result = self._post("chunk", seq=self._sequence, text=normalize_xai_tags(text))
         if result.get("ok") is not True or result.get("accepted") is not True or result.get("next_seq") != self._sequence + 1:
             raise RuntimeError("Relay chunk failed")
         with self._condition:

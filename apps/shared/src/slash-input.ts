@@ -5,6 +5,7 @@ export const TUI_SESSION_MODEL_FLAG = '--tui-session'
  *  writes. */
 export const CANONICAL_REASONING_EFFORTS = new Set([
   'none',
+  'off',
   'false',
   'disabled',
   'minimal',

@@ -67,6 +67,16 @@ class TestHandleReasoningCommand(unittest.TestCase):
 
 
 
+    def test_off_disables_reasoning_for_current_session(self):
+        from hermes_cli.cli_commands_mixin import CLICommandsMixin
+
+        stub = self._make_cli(reasoning_config={"enabled": True, "effort": "high"})
+        with patch("cli.save_config_value") as save_config, patch("cli._cprint"):
+            CLICommandsMixin._handle_reasoning_command(stub, "/reasoning off")
+        save_config.assert_not_called()
+        self.assertEqual(stub.reasoning_config, {"enabled": False})
+        self.assertIsNone(stub.agent)
+
     def test_effort_defaults_to_session_only(self):
         """Plain /reasoning <level> is session-scoped — no config write."""
         from hermes_cli.cli_commands_mixin import CLICommandsMixin

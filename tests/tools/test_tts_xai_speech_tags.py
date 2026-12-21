@@ -108,6 +108,21 @@ def test_generate_xai_tts_sends_auxiliary_rewriter_output_to_api(
     assert captured["json"]["language"] == "fr"
     assert captured["json"]["text"] == rewriter_output
 
+
+def test_xai_tts_repairs_both_explicit_input_and_auxiliary_output(tmp_path, monkeypatch):
+    text = "[soft-laugh] [whisper]Still.[/whisper] [soft]Weiter.</soft> <laugh/>"
+    expected = "[soft-laugh] <whisper>Still.</whisper> <soft>Weiter.</soft> [laugh]"
+    monkeypatch.setenv("XAI_API_KEY", "test-key")
+    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=text))])
+    with patch("agent.auxiliary_client.call_llm", return_value=response) as rewrite, patch("requests.post") as post:
+        post.return_value.content = b"audio"
+        for source, auto in ((text, False), (text, True), ("Still. Weiter.", True)):
+            _generate_xai_tts(source, str(tmp_path / "test.mp3"), {"xai": {"auto_speech_tags": auto}})
+            assert post.call_args.kwargs["json"]["text"] == expected
+        rewrite.assert_called_once()
+        prompt = rewrite.call_args.kwargs["messages"][0]["content"]
+        assert "<whisper>" in prompt and "</whisper>" in prompt and "[/tag]" not in prompt
+
 def test_generate_xai_tts_uses_oauth_pinned_base_url(tmp_path, monkeypatch):
     """OAuth bearer tokens must not follow user/env base URL overrides."""
     captured = {}

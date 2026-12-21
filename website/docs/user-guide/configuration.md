@@ -2489,6 +2489,9 @@ This controls both the `text_to_speech` tool and spoken replies in voice mode (`
 ```yaml
 display:
   tool_progress: all      # off | new | all | verbose
+  tool_preview_mode: preview  # Use name_only to hide tool arguments in CLI previews
+  gpu: false             # Show NVIDIA VRAM usage in the CLI status bar
+  ai_usage: true         # Show account quotas and credits in the CLI status bar
   tool_progress_command: false  # Enable /verbose slash command in messaging gateway
   focus_view: false       # CLI focus view (/verbose focus) — reduced output, display-only
   platforms: {}           # Per-platform display overrides (see below)

@@ -23,6 +23,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import pytest
+
 from tui_gateway import server
 from tui_gateway.server import _session_info
 
@@ -76,7 +78,8 @@ class TestConfigSetReasoningSessionScope:
         handler = server._methods["config.set"]
         return handler("rid-1", params)
 
-    def test_session_scoped_set_skips_global_write(self) -> None:
+    @pytest.mark.parametrize('value', ['none', 'off'])
+    def test_session_scoped_set_skips_global_write(self, value) -> None:
         agent = _agent(None)
         session = {"session_key": "k1", "agent": agent}
         with patch.dict(server._sessions, {"s1": session}, clear=False), \
@@ -84,9 +87,9 @@ class TestConfigSetReasoningSessionScope:
                 patch.object(server, "_persist_live_session_runtime"), \
                 patch.object(server, "_emit"):
             resp = self._dispatch(
-                {"key": "reasoning", "session_id": "s1", "value": "none"}
+                {"key": "reasoning", "session_id": "s1", "value": value}
             )
-        assert resp["result"]["value"] == "none"
+        assert resp["result"]["value"] == value
         assert agent.reasoning_config == {"enabled": False}
         write_key.assert_not_called()
 

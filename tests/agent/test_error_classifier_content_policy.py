@@ -26,3 +26,14 @@ def test_alibaba_guardrail_is_a_content_policy_block_not_an_outage(status, messa
     result = classify_api_error(_APIError(message, status), provider="nous", model="qwen/qwen3.8-flash")
     assert result.reason == FailoverReason.content_policy_blocked
     assert result.retryable is False
+
+
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_cliproxy_xai_request_refusal_preserves_credentials(wrapped):
+    import json
+    body = {"code": "permission-denied", "error": "I'm sorry, I can't help with that request."}
+    error = _APIError("Forbidden",403)
+    error.body = {"error":{"message":"HTTP 403: "+json.dumps(body)}} if wrapped else body
+    verdict = classify_api_error(error, provider="cpa-local", model="xai/grok-4.7")
+    assert verdict.reason == FailoverReason.content_policy_blocked
+    assert not verdict.retryable and not verdict.should_fallback

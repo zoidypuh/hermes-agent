@@ -380,7 +380,7 @@ def _set_yolo(rid, params, key, value, session):
 # session show_reasoning or None). full/clamp mirror the CLI's reasoning_full toggle.
 _REASONING_DISPLAY_WORDS = (
     ({"show", "on"}, "show", {"show_reasoning": True}, "expanded", True),
-    ({"hide", "off"}, "hide", {"show_reasoning": False}, "hidden", False),
+    ({"hide"}, "hide", {"show_reasoning": False}, "hidden", False),
     ({"full", "all"}, "full", {"reasoning_full": True}, "expanded", None),
     ({"clamp", "collapse", "short"}, "clamp", {"reasoning_full": False}, "collapsed", None))
 

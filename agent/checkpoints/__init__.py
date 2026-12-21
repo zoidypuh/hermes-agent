@@ -1,6 +1,7 @@
 """Snapshots of the working directory that ``/rollback``, ``/undo`` and ``hermes checkpoints`` use.
 
 - ``manager``: ``CheckpointManager``; takes, lists, diffs and restores snapshots in the shared store.
+- ``exclusions``: profile-specific file extensions to omit in each project.
 - ``maintenance``: store retention, orphan pruning, status and cleanup.
 - ``pruning``: the store lock and checked history rewrites shared by snapshot limits and store maintenance.
 - ``refs``: reads a ``/rollback`` argument as a list number or a checkpoint hash.

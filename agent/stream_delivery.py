@@ -8,6 +8,7 @@ import re
 import threading
 from typing import Any, Dict, List
 
+from agent.goblin_clarify import VoiceEnvelopeStream
 from agent.memory_context import fence_recalled_context
 from session_rules.turns import (
     _HANDOFF_MARKER_PREFIX, _MERGED_PRIOR_CONTEXT_HEADER, flatten_message_text, sanitize_context,
@@ -203,6 +204,9 @@ class StreamDeliveryMixin:
         if (hold := _handoff_hold(self)) is not None:
             hold.reset()
         self._current_streamed_assistant_text = ""
+        route = vars(self).get("_goblin_request")
+        if route and "voice_stream" in route:
+            route["voice_stream"] = VoiceEnvelopeStream(route["uid"])
 
     @property
     def _current_streamed_assistant_text(self) -> str:
@@ -458,6 +462,9 @@ class StreamDeliveryMixin:
             # Check the parts list, not the joined property (joining per token copies the whole reply).
             if not prepended_break and not getattr(self, "_streamed_assistant_text_parts", None):
                 text = text.lstrip("\n")
+            route = vars(self).get("_goblin_request")
+            if text and route and "voice_stream" in route:
+                text = route["voice_stream"].feed(text)
         if not text:
             return
         delivered = self._deliver_to_stream_callbacks(text)

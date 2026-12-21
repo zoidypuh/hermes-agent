@@ -492,13 +492,11 @@ DEFAULT_CONFIG = {
         "max_total_size_mb": 500,
         # Skip files larger than this (MB) when staging (datasets, model weights). 0 = no filter.
         "max_file_size_mb": 10,
-        # Background sweep (CLI helper thread / gateway housekeeping tick, at most once per
-        # min_interval_hours; never on the startup path — its git gc can block for tens of seconds):
-        # deletes projects whose last_touch is older than retention_days, GCs the shared store when
-        # refs moved, enforces max_total_size_mb, deletes legacy-* archives older than retention_days.
-        # It NEVER deletes orphans (workdir missing on
-        # disk) — a missing workdir may just be an unmounted volume/VPN, and an unattended sweep
-        # must not guess. Orphans: `hermes checkpoints prune` (`--keep-orphans` to skip).
+        # Absolute project roots mapped to file extensions skipped by checkpoints and rollback.
+        "exclude_extensions_by_project": {},
+        # Gateway housekeeping expires old projects and legacy archives and enforces the size cap.
+        # A missing directory may be an unmounted volume. Only an explicit `hermes checkpoints prune`
+        # can drop a project for that reason. Use `--keep-orphans` to skip that step.
         "auto_prune": True,
         "retention_days": 7,
         "min_interval_hours": 24,

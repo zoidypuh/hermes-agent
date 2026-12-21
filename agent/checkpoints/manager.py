@@ -59,6 +59,7 @@ import subprocess
 import tempfile
 import time
 from pathlib import Path, PurePosixPath
+from agent.checkpoints.exclusions import excluded_extensions, extension_pathspecs
 from hermes_constants import get_hermes_home
 from hermes_cli._subprocess_compat import selected_git_env, windows_hide_flags
 from hermes_platform.resolver.git import resolve_usable_git
@@ -261,13 +262,14 @@ def _stage_all_args(base: Path, working_dir) -> list[str]:
     ``store_lock`` file by pathspec, which works at any nesting depth without rewriting
     the store's ``info/exclude``.
     """
-    return ["add", "-A", *_exclude_store_args(base, working_dir)]
+    return ["add", "-A", *_exclusion_args(base, working_dir)]
 
 
-def _exclude_store_args(base: Path, working_dir) -> list[str]:
-    """``-- :(exclude)<base> :(exclude)<lock>`` for git commands, or ``[]`` when not needed."""
-    paths = _store_pathspecs(base, working_dir)
-    return ["--", *(f":(exclude){p}" for p in paths)] if paths else []
+def _exclusion_args(base: Path, working_dir) -> list[str]:
+    """Apply identical exclusions when staging, comparing and checking out old trees."""
+    specs = [f":(exclude){p}" for p in _store_pathspecs(base, working_dir)]
+    specs.extend(extension_pathspecs(working_dir, exclude=True))
+    return ["--", *specs] if specs else []
 
 
 def _unstage_store(store: Path, working_dir, index_file: Path) -> None:
@@ -280,11 +282,14 @@ def _unstage_store(store: Path, working_dir, index_file: Path) -> None:
     copies the old snapshot recorded.
     """
     paths = _store_pathspecs(store.parent, working_dir)
+    paths.extend(extension_pathspecs(working_dir, exclude=False))
     if paths:
-        _run_git(
+        ok, _, err = _run_git(
             ["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--", *paths],
             store, working_dir, index_file=index_file,
         )
+        if not ok:
+            raise OSError(f"Cannot unstage excluded checkpoint paths: {err}")
 
 
 def _unstage_excluded(store: Path, working_dir, index_file: Path) -> bool:
@@ -433,6 +438,23 @@ def _git_env(
     return env
 
 
+def _clear_leaked_index_lock(index_file: Optional[Path]) -> None:
+    """Local fix 2026-12-17: subprocess.run kills git on timeout, so git never removes the
+    <index>.lock it created; every later checkpoint for that directory then failed with
+    "Unable to create ... .lock: File exists". The killed child was the lock holder
+    (checkpoint writes are serialized), so drop the leaked lock."""
+    if index_file is None:
+        return
+    lock = Path(str(index_file) + ".lock")
+    try:
+        lock.unlink()
+        logger.warning("Removed checkpoint index lock left by the timed-out git: %s", lock)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("Could not remove leaked checkpoint index lock %s: %s", lock, exc)
+
+
 def _run_git(
     args: list[str],
     store: Path,
@@ -496,6 +518,7 @@ def _run_git(
     except subprocess.TimeoutExpired:
         msg = f"git timed out after {timeout}s: {' '.join(cmd)}"
         logger.error(msg, exc_info=True)
+        _clear_leaked_index_lock(index_file)
         return False, "", msg
     except FileNotFoundError as exc:
         missing_target = getattr(exc, "filename", None)
@@ -992,11 +1015,13 @@ class CheckpointManager:
         index_file = _index_path(store, dir_hash)
 
         # Stage the current tree so the name-only diff sees new files too.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        staged, _, err = _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
+                                  timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        if not staged:
+            return {"success": False, "error": f"Could not stage current files: {err}"}
         ok, names_out, err = _run_git(
             ["diff", "--name-only", "-z", commit_hash, "--cached",
-             *_exclude_store_args(store.parent, abs_dir)],
+             *_exclusion_args(store.parent, abs_dir)],
             store, abs_dir, index_file=index_file,
         )
         # Reset the index back to the project ref so it doesn't drift.
@@ -1176,18 +1201,20 @@ class CheckpointManager:
         index_file = _index_path(store, dir_hash)
 
         # Stage current state into the per-project index to compare.
-        _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
-                 timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        staged, _, err = _run_git(_stage_all_args(store.parent, abs_dir), store, abs_dir,
+                                  timeout=_GIT_TIMEOUT * 2, index_file=index_file)
+        if not staged:
+            return {"success": False, "error": f"Could not stage current files: {err}"}
 
         # A checkpoint taken before the store was excluded may still contain it; never
         # report the store as a change against such a checkpoint.
-        store_excludes = _exclude_store_args(store.parent, abs_dir)
+        excludes = _exclusion_args(store.parent, abs_dir)
         ok_stat, stat_out, _ = _run_git(
-            ["diff", "--stat", commit_hash, "--cached", *store_excludes],
+            ["diff", "--stat", commit_hash, "--cached", *excludes],
             store, abs_dir, index_file=index_file,
         )
         ok_diff, diff_out, _ = _run_git(
-            ["diff", commit_hash, "--cached", "--no-color", *store_excludes],
+            ["diff", commit_hash, "--cached", "--no-color", *excludes],
             store, abs_dir, index_file=index_file,
         )
 
@@ -1340,7 +1367,8 @@ class CheckpointManager:
                         )
                         if ok:
                             ok, selected, err = _run_git(
-                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", file_path],
+                                ["ls-files", "--stage", "--error-unmatch", "-z", "--", file_path,
+                                 *extension_pathspecs(abs_dir, exclude=True)],
                                 store, abs_dir, index_file=inspect_index,
                             )
                         if not ok:
@@ -1472,9 +1500,9 @@ class CheckpointManager:
         else:
             # A checkpoint taken before the store was excluded holds a copy of it: never check
             # that out over the live store (it would rewind refs to the captured ones).
-            store_excludes = _exclude_store_args(store.parent, abs_dir)[1:]
+            excludes = _exclusion_args(store.parent, abs_dir)[1:]
             ok, _stdout, err = _run_git(
-                ["checkout", commit_hash, "--", file_path if file_path else ".", *store_excludes],
+                ["checkout", commit_hash, "--", file_path if file_path else ".", *excludes],
                 store, abs_dir, timeout=_GIT_TIMEOUT * 2,
                 index_file=index_file,
             )
@@ -1560,8 +1588,9 @@ class CheckpointManager:
 
         _touch_project(store, working_dir)
 
-        # Quick size guard — don't try to snapshot enormous directories
-        if _dir_file_count(working_dir) > _MAX_FILES:
+        # For a filtered project, count the same paths Git selects during preflight.
+        # Walking thousands of excluded assets separately is expensive on mounted drives.
+        if not excluded_extensions(working_dir) and _dir_file_count(working_dir) > _MAX_FILES:
             logger.debug("Checkpoint skipped: >%d files in %s", _MAX_FILES, working_dir)
             return False
 
@@ -1720,7 +1749,7 @@ class CheckpointManager:
         """Stage the worktree without opening files already over the size cap."""
         add_args = _stage_all_args(store.parent, working_dir)
         oversize_pathspec: Optional[Path] = None
-        if self.max_file_size_mb > 0:
+        if self.max_file_size_mb > 0 or excluded_extensions(working_dir):
             oversize = self._oversize_paths_for_staging(store, working_dir, index_file)
             if oversize is None:
                 return False, "oversize preflight failed"
@@ -1728,7 +1757,8 @@ class CheckpointManager:
                 # git refuses command-line pathspecs beside --pathspec-from-file, so the
                 # store self-exclusion rides in the same file.
                 oversize_pathspec = self._write_oversize_pathspec(
-                    oversize + _store_pathspecs(store.parent, working_dir))
+                    oversize + _store_pathspecs(store.parent, working_dir),
+                    extension_pathspecs(working_dir, exclude=True))
                 add_args = ["add", "-A"]
                 add_args.extend([
                     f"--pathspec-from-file={oversize_pathspec}",
@@ -1749,11 +1779,17 @@ class CheckpointManager:
     ) -> Optional[list[str]]:
         """Return tracked or untracked paths that Git must not open for staging."""
         ok, stdout, _ = _run_git(
-            ["ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+            ["ls-files", "--cached", "--others", "--exclude-standard", "-z",
+             *_exclusion_args(store.parent, working_dir)],
             store, working_dir, index_file=index_file,
         )
         if not ok:
             return None
+        if stdout.count("\x00") > _MAX_FILES and excluded_extensions(working_dir):
+            logger.debug("Checkpoint skipped: >%d selected files in %s", _MAX_FILES, working_dir)
+            return None
+        if self.max_file_size_mb <= 0:
+            return []
         abs_workdir = _normalize_path(working_dir)
         return [
             rel for rel in stdout.split("\x00")
@@ -1761,8 +1797,8 @@ class CheckpointManager:
         ]
 
     @staticmethod
-    def _write_oversize_pathspec(paths: list[str]) -> Path:
-        """Write NUL-delimited literal excludes suitable for ``git add``."""
+    def _write_oversize_pathspec(paths: list[str], extension_specs: list[str]) -> Path:
+        """Keep literal filenames separate from extension globs in the NUL-delimited file."""
         fd, raw_path = tempfile.mkstemp(prefix="hermes-checkpoint-", suffix=".pathspec")
         path = Path(raw_path)
         try:
@@ -1770,6 +1806,8 @@ class CheckpointManager:
                 for rel in paths:
                     handle.write(os.fsencode(f":(exclude,top,literal){rel}"))
                     handle.write(b"\0")
+                for spec in extension_specs:
+                    handle.write(os.fsencode(spec) + b"\0")
         except Exception:
             _unlink_quiet(path)
             raise

@@ -43,7 +43,7 @@ def _fast_route_supports(model: str, runtime: dict, tier: Optional[str] = None) 
 
 
 # /reasoning display-toggle arguments -> show_reasoning value.
-_REASONING_DISPLAY_TOGGLES = {"show": True, "on": True, "hide": False, "off": False}
+_REASONING_DISPLAY_TOGGLES = {"show": True, "on": True, "hide": False}
 
 
 def _model_switch_skew_guard() -> Optional[str]:

@@ -94,6 +94,10 @@ checkpoints:
   max_total_size_mb: 500      # hard cap on total store size; oldest commits dropped
   max_file_size_mb: 10        # skip any single file larger than this
 
+  # Optional, applies only to this profile
+  exclude_extensions_by_project:
+    /absolute/path/to/studio: [".png", ".wav", ".safetensors"]
+
   # Auto-maintenance (on by default): sweep ~/.hermes/checkpoints/ in the
   # background on the gateway's housekeeping tick (the CLI never runs it)
   # and delete project entries whose last_touch is
@@ -109,6 +113,12 @@ checkpoints:
   retention_days: 7
   min_interval_hours: 24
 ```
+
+Use the canonical absolute directory path as the key in `checkpoints.exclude_extensions_by_project`.
+A checkpoint started in that directory or one of its subdirectories uses the nearest matching rule.
+File extensions start with a dot and match regardless of case. Excluded files stay on disk.
+Hermes skips them during snapshots, diffs and rollback, including rollback to an older snapshot.
+Other profiles and the project's Git configuration remain independent.
 
 To disable everything:
 

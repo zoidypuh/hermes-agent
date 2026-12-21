@@ -134,7 +134,7 @@ def test_real_http_delivers_exact_first_clause_before_finish_and_ordered_final_t
         item.finish(first + tail)
         result = settled(item)
         assert result["completed"] and result["accepted"] and result["suppress_one_shot"]
-        assert [record["action"] for record in records][0] == "begin"
+        assert records[0]["action"] == "begin"
         assert records[-1]["action"] == "end"
         clauses = [record for record in records if record["action"] == "chunk"]
         assert [record["seq"] for record in clauses] == list(range(len(clauses)))
@@ -242,6 +242,20 @@ def test_stale_turn_cannot_take_previously_available_fallback():
     result = item.fallback("A final response to the old turn. ")
     assert result["cancelled"]
     assert transport.fallback_calls == []
+
+
+def test_native_delivery_repairs_only_complete_xai_tags_on_the_wire():
+    text = "[soft-laugh] [whisper]First sentence. Still whispering.[/whisper] [breath] Done."
+    expected = "[soft-laugh] <whisper>First sentence. Still whispering.</whisper> [breath] Done."
+    transport = FakeTransport()
+    item = delivery(transport)
+    for char in text:
+        item.on_delta(char)
+    item.finish(text)
+    assert settled(item)["completed"]
+    chunks = [call["text"] for call in transport.calls if call["action"] == "chunk"]
+    assert "".join(chunks) == expected
+    assert "<whisper>First sentence. Still whispering.</whisper>" in chunks[0]
 
 
 @pytest.mark.parametrize("wrapper", sorted(_SQUARE_WRAPPERS))
