@@ -14,7 +14,8 @@ export const CANONICAL_REASONING_EFFORTS = new Set([
   'high',
   'xhigh',
   'max',
-  'ultra'
+  'ultra',
+  'persistent'
 ])
 
 export const sessionScopedModelArg = (value: string) => {

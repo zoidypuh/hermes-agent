@@ -7,7 +7,8 @@ import json
 import threading
 from collections import OrderedDict
 from typing import Optional
-from tools.mcp.common import _core
+
+from tools.user_device.schema import apply_device_parameter
 
 logger = logging.getLogger("tools.mcp.client")
 
@@ -79,7 +80,7 @@ def _drop_session_tools(agent, new_defs: list, new_names: set) -> tuple:
 def _frozen_tool_names(registered: set) -> frozenset:
     """Names the tools[] freeze holds back: every name availability alone can bring into a build,
     the registered tools and the Tool Search bridge ``assemble_tool_defs`` adds once anything defers."""
-    from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+    from session_rules.recovery import BRIDGE_TOOL_NAMES
     return frozenset(registered) | frozenset(BRIDGE_TOOL_NAMES)
 
 
@@ -149,7 +150,7 @@ def refresh_agent_mcp_tools(
     With ``preserve_prefix`` off (explicit ``/reload mcp``, and a rebuild before the
     first turn) a same-name schema change is published. The caller has already
     accepted the cache break, or nothing has been cached yet."""
-    from model_tools import get_tool_definitions
+    from tools.schemas import get_tool_definitions
     from tools.registry import registry
     from tools.toolsets import agent_tool_surface, tool_selection_key
     enabled, disabled = _resolve_refresh_toolsets(agent, enabled_override, disabled_override)
@@ -199,7 +200,7 @@ def reprobe_tool_availability() -> None:
     """Explicit ``/reload mcp`` hatch out of the tools[] freeze: drop the ``check_fn`` verdict
     cache AND the ``get_tool_definitions`` memo (keyed on registry generation, so it would
     otherwise replay the stale verdicts)."""
-    from model_tools import _clear_tool_defs_cache
+    from tools.schemas import _clear_tool_defs_cache
     from tools.registry import invalidate_check_fn_cache
     invalidate_check_fn_cache()
     _clear_tool_defs_cache()
@@ -291,7 +292,7 @@ def _config_permitted_names(agent) -> set:
 def _drop_gated_carried_tools(merged: list, carried: set) -> list:
     """A carried tool also passes the session-level schema gates the fresh build applied
     (``browser_exec`` needs ``terminal`` in the same array), judged on the merged array."""
-    from model_tools import _DYNAMIC_SCHEMA_REWRITERS
+    from tools.schemas import _DYNAMIC_SCHEMA_REWRITERS
     available = {_def_name(t) for t in merged}
     return [t for t in merged if _def_name(t) not in carried or _def_name(t) not in _DYNAMIC_SCHEMA_REWRITERS
             or _DYNAMIC_SCHEMA_REWRITERS[_def_name(t)](t, available) is not None]
@@ -327,7 +328,7 @@ def _refresh_name_dependent_defs(merged: list, dropped: set, fresh: dict) -> lis
     not build is rewritten from its registry schema against the final names. Nothing dropped: bytes untouched."""
     if not dropped:
         return merged
-    from model_tools import _DYNAMIC_SCHEMA_REWRITERS
+    from tools.schemas import _DYNAMIC_SCHEMA_REWRITERS
     from tools.registry import registry
     from tools.schema_sanitizer import sanitize_tool_schemas
     available = {_def_name(t) for t in merged}
@@ -350,7 +351,8 @@ def pinned_tool_defs(saved) -> list:
     pinned definitions keep their bytes, a legacy name list takes each tool's current registry schema."""
     # With no agent built yet (gateway warm-up off, failed or still running), nothing has run tool
     # discovery, so the registry would resolve no legacy name.
-    import model_tools
+    # health: allow PLC0415 -- importing it loads every tool; at module top every importer of this module would
+    import tools.schemas
     return _pinned_tool_defs(saved, {}, keep_bytes=True)[2]
 
 
@@ -377,7 +379,7 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     carried &= _config_permitted_names(agent) if carried else set()
     pinned_here, held = _pin_restore_held(agent, registered_names)
     if pinned_here:  # same conversation: the synthesized bridge keeps its slot, as in _merge_preserving_prefix
-        from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+        from session_rules.recovery import BRIDGE_TOOL_NAMES
         carried |= {_def_name(d) for d in pinned_defs if _def_name(d) in BRIDGE_TOOL_NAMES}
     merged = [d for d in pinned_defs if _def_name(d) in fresh or _def_name(d) in carried]
     pinned_names = {_def_name(d) for d in merged}
@@ -387,6 +389,8 @@ def restore_agent_tool_prefix(agent, saved) -> bool:
     _reinject_authorized_dynamic_tools(agent, merged, merged_names)
     merged, merged_names = _drop_session_tools(agent, merged, merged_names)
     merged = _refresh_name_dependent_defs(merged, {_def_name(d) for d in pinned_defs} - merged_names, fresh)
+    # A pin keeps its bytes, except the ``device`` parameter, which follows the device this agent was built for.
+    merged = apply_device_parameter(agent, merged)
     changed = merged != fresh_defs
     if changed:
         with _agent_tools_lock:
@@ -422,7 +426,7 @@ def _merge_preserving_prefix(current_defs: list, new_defs: list, registered_name
     The bridge tools are synthesized by ``assemble_tool_defs``, never registered, and a fresh
     snapshot omits them when the deferred set shrinks under the activation threshold: they
     keep their slot regardless (search reads the live catalog at dispatch)."""
-    from tools.tool_search_catalog import BRIDGE_TOOL_NAMES
+    from session_rules.recovery import BRIDGE_TOOL_NAMES
     fresh = {_def_name(entry): entry for entry in new_defs if _def_name(entry)}
     merged = []
     for entry in current_defs:
