@@ -25,9 +25,12 @@ def available_stt_provider(stt_config: dict, provider: str) -> str:
     from speech.transcription import transcriber as tt
 
     if (provider == "none" and tt.is_stt_enabled(stt_config)
-            and local_stt_fallback_provider(stt_config, provider)
-            and tt._has_xai_stt_credentials_quietly()):
-        return "xai"
+            and local_stt_fallback_provider(stt_config, provider)):
+        try:
+            if tt._has_xai_stt_credentials():
+                return "xai"
+        except Exception:
+            logger.debug("Cannot check xAI transcription availability", exc_info=True)
     return provider
 
 

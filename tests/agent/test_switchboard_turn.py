@@ -597,7 +597,7 @@ def test_redirect_routing_snapshot_does_not_consume_later_pending_input(monkeypa
 @pytest.mark.parametrize("consumer", ["batch", "pre_api"])
 def test_tool_phase_redirect_rebinds_when_steer_is_consumed(monkeypatch, consumer):
     from agent.agent_runtime_helpers import apply_pending_steer_to_tool_results
-    from agent.turn_iteration_prep import _inject_steer_after_newest_tool_result
+    from agent.turn_iteration_prep import _deliver_pending_steer_at_tool_tail
     agent, old, callback, transport, *_ = _native(monkeypatch, agent_type=RedirectAgent)
     fresh = RecordingTransport()
     monkeypatch.setattr(switchboard_stream, "RelayHttpTransport", lambda: fresh)
@@ -611,7 +611,7 @@ def test_tool_phase_redirect_rebinds_when_steer_is_consumed(monkeypatch, consume
         if consumer == "batch":
             apply_pending_steer_to_tool_results(agent, messages, 1)
         else:
-            _inject_steer_after_newest_tool_result(agent, messages, agent._drain_pending_steer())
+            assert _deliver_pending_steer_at_tool_tail(agent, messages)
         current = agent._switchboard_turn
         assert current is not old
         assert messages[0]["content"] == "Tool finished."

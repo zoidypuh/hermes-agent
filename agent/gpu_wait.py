@@ -6,7 +6,7 @@ from typing import Any
 
 import httpx
 
-from agent import turn_recovery
+from agent import turn_interrupt_exit
 from agent.gpu_routes import pending_models, resolve_route
 from agent.turn_recovery_autorecover import stop_hint
 
@@ -189,7 +189,7 @@ def wait_for_gpu(
             agent._emit_diagnostic_wait(notice)
         while reason or agent._interrupt_requested:
             agent._touch_activity(f"Waiting for GPU: {reason}")
-            result = turn_recovery.interruptible_backoff_sleep(
+            result = turn_interrupt_exit.interruptible_backoff_sleep(
                 agent, 5.0, _retry, messages=messages, conversation_history=conversation_history,
                 api_call_count=api_call_count, abort_message="Stopped waiting for the GPU.",
                 interrupt_text="Operation interrupted while waiting for the GPU.",

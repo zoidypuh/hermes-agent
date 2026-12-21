@@ -55,7 +55,7 @@ def test_busy_queue_then_vram_wait_preserves_request_budget(tmp_path, monkeypatc
             calls_at_wait.append(len(primary.main_requests()))
 
         with patch.object(httpx.Client, "get", get), \
-                patch("agent.turn_recovery.interruptible_backoff_sleep", wait), \
+                patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", wait), \
                 patch.object(agent, "_emit_diagnostic_status") as notices:
             result = agent.run_conversation("hello")
         assert calls_at_wait == [int(bool(error))] * 3
@@ -118,7 +118,7 @@ def test_shared_model_waits_until_its_own_restore_finishes(tmp_path, monkeypatch
             journal.write_text(json.dumps([{"engine": engine}]))
 
         with patch.object(httpx.Client, "get", get), \
-                patch("agent.turn_recovery.interruptible_backoff_sleep", wait), \
+                patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", wait), \
                 patch.object(agent, "_emit_diagnostic_status") as notices:
             result = agent.run_conversation("hello")
         assert waits == [int(race)] * 2
@@ -173,7 +173,7 @@ def test_new_proxy_alias_waits_for_matching_gpu_model_only(tmp_path, monkeypatch
             # A busy queue now also probes whether the LM Studio model is still resident.
             return httpx.Response(200, json={"exec_info": {"queue_remaining": int(not waits)}})
 
-        with patch.object(httpx.Client, "get", get), patch("agent.turn_recovery.interruptible_backoff_sleep", wait):
+        with patch.object(httpx.Client, "get", get), patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", wait):
             result = agent.run_conversation("hello")
         assert waits == [0, 0]
         assert result["final_response"] == "ready"

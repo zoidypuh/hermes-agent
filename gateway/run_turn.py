@@ -93,7 +93,7 @@ def _unexpected_silence_reply() -> str:
 _HYGIENE_SETUP_ROLES = ("system", "session_meta")
 
 
-def bound_model_input_without_hygiene(history: list[Any], limit: int, protect_first_n: int = 3) -> list[Any]:
+def bound_model_input_without_hygiene(history: list[Any], limit: int, protect_first_n: int = 0) -> list[Any]:
     """Bound only the outgoing payload. Drop the middle in blocks so adjacent turns can append."""
     from session_rules.turns import _is_context_summary_message
 

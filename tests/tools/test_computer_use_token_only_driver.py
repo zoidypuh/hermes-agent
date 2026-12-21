@@ -9,7 +9,7 @@ from tools.computer_use.cua_backend import CuaDriverBackend
 
 def backend_for(properties):
     backend = CuaDriverBackend.__new__(CuaDriverBackend)
-    backend._active_pid, backend._active_window_id = 42, 7
+    backend._set_active_target({"pid": 42, "window_id": 7})
     backend._session_id = 'test-session'
     backend._snapshot_tokens = {0: 's00000001:0'}
     backend._session = SimpleNamespace(
