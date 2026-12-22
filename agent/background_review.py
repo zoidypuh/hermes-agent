@@ -318,7 +318,7 @@ def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
         from hermes_cli.config import load_config_readonly
         from utils import is_truthy_value
         task = _task_block(load_config_readonly())
-        return is_truthy_value(task.get("enabled"), default=True), task
+        return is_truthy_value(task.get("enabled"), default=False), task
     except Exception:
         logger.warning(
             "Failed to read background review routing policy; skipping automatic "

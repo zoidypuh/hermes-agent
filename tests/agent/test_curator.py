@@ -95,13 +95,14 @@ def test_bundled_skills_are_off_limits_unless_opted_in(curator_env, monkeypatch)
 # should_run_now
 # ---------------------------------------------------------------------------
 
-def test_first_run_defers(curator_env):
+def test_first_run_defers(curator_env, monkeypatch):
     """The FIRST observation of the curator (fresh install, no state file)
     must NOT trigger an immediate run. The curator is designed to run after
     a full ``interval_hours`` of skill activity, not on the first background
     tick after installation. Fixes #18373.
     """
     c = curator_env["curator"]
+    monkeypatch.setattr(c, "_load_config", lambda: {"enabled": True})
     # No state file — should defer and seed last_run_at.
     assert c.should_run_now() is False
     state = c.load_state()

@@ -52,7 +52,7 @@ All settings live in `config.yaml` under `curator:` (not `.env` — this isn't a
 
 ```yaml
 curator:
-  enabled: true
+  enabled: false
   interval_hours: 168          # 7 days
   min_idle_hours: 2
   stale_after_days: 14
@@ -61,7 +61,7 @@ curator:
   prune_builtins: false        # opt in to archiving unused bundled built-in skills too (hub skills always exempt)
 ```
 
-To disable entirely, set `curator.enabled: false`. To keep the always-on pruning but opt into LLM consolidation, set `curator.consolidate: true`.
+Set `curator.enabled: true` to schedule pruning. Set `curator.consolidate: true` as well to enable LLM consolidation.
 
 ### Running the review on a cheaper aux model
 
@@ -443,7 +443,7 @@ This moves the skill back from `~/.hermes/skills/.archive/` to the active tree a
 
 ## Disabling per environment
 
-The curator is on by default. To turn it off:
+Scheduled curation is off by default in this fork. If you previously enabled it, you can turn it off.
 
 - **For one agent only:** edit `~/.hermes/config.yaml` (or the active agent's config) and set `curator.enabled: false`.
 - **For just one run:** `hermes curator pause` — the pause persists across sessions; use `resume` to re-enable.

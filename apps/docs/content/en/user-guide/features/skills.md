@@ -613,9 +613,13 @@ The agent can create, update, and delete its own skills via the `skill_manage` t
 
 Skills and memory work together in the self-improvement loop: memory stores
 small durable facts that should always be in context, while skills store longer
-procedures that should load only when relevant. The background review can
-suggest or stage skill changes after a session, but the write-approval gate
-below lets you require human review before those changes land.
+procedures that should load only when relevant. In this fork, the active model can use
+`skill_manage` when it finds a concrete issue or you ask for a change.
+Automatic reviews and scheduled curation are off by default. Existing
+profiles retain explicit settings. To use the same defaults there, set
+`skills.creation_nudge_interval` to `0`, `auxiliary.background_review.enabled`
+to `false`, and `curator.enabled` to `false`. The review switch also stops
+automatic memory reviews. You can still request a review with `/refine`.
 
 ### When the Agent Creates Skills
 

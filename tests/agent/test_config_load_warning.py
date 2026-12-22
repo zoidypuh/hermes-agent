@@ -201,3 +201,26 @@ def test_empty_config_initializes_memory_without_a_load_warning(make_agent, capl
         and "default" in record.getMessage().lower()
         for record in caplog.records
     )
+
+
+@pytest.mark.parametrize("enabled", [None, "false", "true"])
+def test_skill_maintenance_requires_opt_in(make_agent, enabled):
+    from agent import curator
+    from agent.background_review import load_background_review_settings
+    from agent.review_signals import skill_review_due
+    from hermes_constants import get_hermes_home
+
+    if enabled is not None:
+        (get_hermes_home() / "config.yaml").write_text(
+            f'curator:\n  enabled: "{enabled}"\n'
+            f'auxiliary:\n  background_review:\n    enabled: {enabled}\n'
+            f'skills:\n  creation_nudge_interval: {10 if enabled == "true" else 0}\n',
+            encoding="utf-8",
+        )
+    agent = make_agent()
+    agent.valid_tool_names = {"skill_manage"}
+    agent._iters_since_skill = 1000
+    opted_in = enabled == "true"
+    assert skill_review_due(agent) is opted_in
+    assert load_background_review_settings()[0] is opted_in
+    assert curator.is_enabled() is opted_in
