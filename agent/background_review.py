@@ -302,8 +302,7 @@ def _review_input_token_budget(
 
 
 def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
-    """Single config read -> ``(enabled, task_cfg)``. Fail-open (``enabled=True``) so a broken
-    config never silently disables reviews — but WARN so the cost is visible."""
+    """Read the automatic review policy. An unreadable policy cannot authorize a model call."""
     from agent.safe_worker_policy import safe_worker_enabled
     from gateway.session_finite import finite_turn_required
 
@@ -316,14 +315,14 @@ def load_background_review_settings() -> tuple[bool, dict[str, Any]]:
         from hermes_cli.config import load_config_readonly
         from utils import is_truthy_value
         task = _task_block(load_config_readonly())
-        return is_truthy_value(task.get("enabled"), default=True), task
+        return is_truthy_value(task.get("enabled"), default=False), task
     except Exception:
         logger.warning(
-            "Failed to read background_review.enabled; leaving automatic "
-            "review enabled (fail-open)",
+            "Failed to read background review routing policy; skipping automatic "
+            "review",
             exc_info=True,
         )
-        return True, {}
+        return False, {}
 
 
 def _resolve_review_runtime(agent: Any, task_cfg: Optional[dict[str, Any]] = None) -> dict[str, Any]:

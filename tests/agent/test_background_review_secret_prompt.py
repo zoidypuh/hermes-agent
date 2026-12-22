@@ -45,7 +45,7 @@ def _run_review_that_opens_skill(monkeypatch):
     return results[0]
 
 
-def test_review_does_not_use_the_turns_secret_prompt(monkeypatch):
+def test_review_does_not_use_the_turns_secret_prompt(enable_background_review, monkeypatch):
     calls = []
     with skills_tool.bind_turn_secret_capture(_viewer_prompt(calls)):
         result = _run_review_that_opens_skill(monkeypatch)
@@ -56,7 +56,7 @@ def test_review_does_not_use_the_turns_secret_prompt(monkeypatch):
     assert result["setup_skipped"] is True
 
 
-def test_review_does_not_use_the_cli_secret_prompt(monkeypatch):
+def test_review_does_not_use_the_cli_secret_prompt(enable_background_review, monkeypatch):
     calls = []
     monkeypatch.setattr(skills_tool, "_secret_capture_callback", _viewer_prompt(calls))
 

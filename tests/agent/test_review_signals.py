@@ -46,7 +46,8 @@ def _install_recorder(rows: Path, *, mutate: bool = False) -> None:
         encoding="utf-8",
     )
     (Path(os.environ["HERMES_HOME"]) / "config.yaml").write_text(
-        yaml.safe_dump({"plugins": {"enabled": ["recorder"]}}), encoding="utf-8")
+        yaml.safe_dump({"plugins": {"enabled": ["recorder"]},
+                        "auxiliary": {"background_review": {"enabled": True}}}), encoding="utf-8")
     plugins_mod._plugin_manager = plugins_mod.PluginManager()
     plugins_mod.discover_plugins(force=True)
 

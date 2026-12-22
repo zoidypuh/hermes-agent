@@ -42,7 +42,7 @@ def skill_review_due(agent: Any) -> bool:
 
 def background_review_enabled(agent: Any) -> bool:
     """Whether a due automatic review would actually be forked for this agent: not suppressed for
-    it (cron), not a delegated child, and ``auxiliary.background_review.enabled`` (fail-open)."""
+    it (cron), not a delegated child, and ``auxiliary.background_review.enabled`` (opt-in)."""
     if getattr(agent, "skip_background_review", False) or getattr(agent, "_delegate_depth", 0) > 0:
         return False
     from agent.background_review import load_background_review_settings

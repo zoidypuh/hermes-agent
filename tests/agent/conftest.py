@@ -71,3 +71,12 @@ def fake_pool_store(monkeypatch):
     monkeypatch.setattr("agent.credential_pool.write_credential_pool", _write)
     monkeypatch.setattr("agent.credential_pool.read_credential_pool", _read)
     return store
+
+
+@pytest.fixture
+def enable_background_review():
+    """Opt the isolated profile into the automatic review behavior under test."""
+    from hermes_constants import get_hermes_home
+
+    (get_hermes_home() / "config.yaml").write_text(
+        "auxiliary:\n  background_review:\n    enabled: true\n", encoding="utf-8")

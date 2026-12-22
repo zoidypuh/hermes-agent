@@ -54,7 +54,7 @@ class _SyncThread:
             self._target()
 
 
-def test_background_review_matches_parent_toolset_config():
+def test_background_review_matches_parent_toolset_config(enable_background_review):
     """Fork must receive parent's toolset config so ``tools[]`` cache key matches."""
     import run_agent
 
@@ -85,7 +85,7 @@ def test_background_review_matches_parent_toolset_config():
     )
 
 
-def test_background_review_installs_thread_local_whitelist():
+def test_background_review_installs_thread_local_whitelist(enable_background_review):
     """The review fork must install a memory/skills-only thread-local whitelist.
 
     The schema-level toolset narrowing was lifted (for prefix-cache parity),
@@ -217,6 +217,7 @@ def test_background_review_whitelist_includes_configured_extra_tools(
     (hermes_home / "config.yaml").write_text(
         "auxiliary:\n"
         "  background_review:\n"
+        "    enabled: true\n"
         "    extra_tools:\n"
         "      - propose_shared_memory\n",
         encoding="utf-8",

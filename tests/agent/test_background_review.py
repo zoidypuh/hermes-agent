@@ -182,7 +182,7 @@ def _install_relay_recorder(monkeypatch, review_run=None):
     return calls
 
 
-def test_background_review_releases_clients_without_closing_shared_session(monkeypatch):
+def test_background_review_releases_clients_without_closing_shared_session(enable_background_review, monkeypatch):
     """The review fork must not clean up resources owned by its parent session.
 
     The fork uses the foreground session ID for prefix-cache parity.  Calling
@@ -223,7 +223,7 @@ def test_background_review_releases_clients_without_closing_shared_session(monke
     ]
 
 
-def test_background_review_fork_opts_out_of_session_finalization(monkeypatch):
+def test_background_review_fork_opts_out_of_session_finalization(enable_background_review, monkeypatch):
     """The review fork shares the parent's live session_id, so it must set
     ``_end_session_on_close = False``. Otherwise close() (now finalizing owned
     session rows) would end the still-active parent session mid-conversation
@@ -267,7 +267,7 @@ def test_background_review_fork_opts_out_of_session_finalization(monkeypatch):
     assert seen.get("at_run_time") is False
 
 
-def test_background_review_skipped_in_delegation_subagent(monkeypatch):
+def test_background_review_skipped_in_delegation_subagent(enable_background_review, monkeypatch):
     """The automatic post-turn review must NOT fire inside a delegation
     subagent (``_delegate_depth > 0``).
 
@@ -388,7 +388,7 @@ def test_background_review_explicit_focus_runs_even_in_subagent(monkeypatch):
     assert len(forks) == 1, "explicit focus review must run even in a subagent"
 
 
-def test_background_review_registers_before_start_runs_and_cleans_up(monkeypatch):
+def test_background_review_registers_before_start_runs_and_cleans_up(enable_background_review, monkeypatch):
     """The parent must own a unique review run before the worker can start."""
     seen = {}
 
@@ -451,7 +451,7 @@ def test_background_review_snapshot_isolated_from_live_nested_messages():
     assert original[0]["tool_calls"][0]["function"]["arguments"] == '{"path":"x"}'
 
 
-def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(monkeypatch):
+def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(enable_background_review, monkeypatch):
     """The outer production wrapper waits before same-session instrumentation."""
     review_entered = threading.Event()
     review_returned = threading.Event()
@@ -526,7 +526,7 @@ def test_live_turn_waits_for_review_exit_before_relay_and_turn_context(monkeypat
     assert live_result == {"boundary_reached": True}
 
 
-def test_live_turn_cancels_review_during_startup_before_provider(monkeypatch):
+def test_live_turn_cancels_review_during_startup_before_provider(enable_background_review, monkeypatch):
     """A review cancelled before its worker runs must never call its provider."""
     provider_calls = []
     boundary_reached = threading.Event()
@@ -577,7 +577,7 @@ def test_live_turn_cancels_review_during_startup_before_provider(monkeypatch):
     assert live_result == {"boundary_reached": True}
 
 
-def test_live_turn_proceeds_when_review_acknowledgement_times_out(monkeypatch):
+def test_live_turn_proceeds_when_review_acknowledgement_times_out(enable_background_review, monkeypatch):
     """A broken review abort path must not block the foreground indefinitely.
     The live turn proceeds after the bounded wait, retaining foreground priority.
     """
@@ -704,7 +704,7 @@ def test_live_turn_interrupts_legacy_review_but_keeps_foreground_priority(monkey
     assert agent.session_id == "test-session"
 
 
-def test_stale_review_cleanup_cannot_clear_or_signal_newer_review(monkeypatch):
+def test_stale_review_cleanup_cannot_clear_or_signal_newer_review(enable_background_review, monkeypatch):
     """A retired worker's late cleanup must be scoped to its own run identity."""
     first_cleanup_entered = threading.Event()
     allow_first_cleanup = threading.Event()

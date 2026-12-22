@@ -24,7 +24,7 @@ from typing import Any, Callable, Dict, List, NamedTuple, Optional, Set
 from hermes_constants import get_hermes_home
 from agent.skill_utils import get_disabled_skill_names
 from tools import skill_usage
-from utils import atomic_json_write
+from utils import atomic_json_write, is_truthy_value
 
 
 # v0.23.3 and earlier gateways cache agent.skill_utils at boot without get_skill_desc_limit.
@@ -114,8 +114,8 @@ def _config_number(key: str, default, cast):
         return default
 
 
-def is_enabled() -> bool:  # default ON when no config says otherwise
-    return bool(_load_config().get("enabled", True))
+def is_enabled() -> bool:
+    return is_truthy_value(_load_config().get("enabled"))
 
 
 def get_interval_hours() -> int:

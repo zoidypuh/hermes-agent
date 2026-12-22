@@ -1024,7 +1024,7 @@ compression:
 #   # when the nudge intervals fire; writes skills/memories in a daemon thread.
 #   # Usage is recorded under session_model_usage task='background_review'.
 #   background_review:
-#     enabled: true            # false = skip automatic forks (/refine still works)
+#     enabled: false           # Automatic memory and skill reviews are opt-in. /refine still works.
 #     provider: "auto"         # or pin a cheaper model (see memory.md)
 #     model: ""
 
@@ -1216,11 +1216,13 @@ streaming:
 # Skills are reusable procedures the agent can load and follow. The agent can
 # also create new skills after completing complex tasks.
 #
+curator:
+  enabled: false  # Scheduled skill maintenance is opt-in.
+
 skills:
-  # Nudge the agent to create skills after complex tasks.
-  # Every N tool-calling iterations, remind the model to consider saving a skill.
-  # Set to 0 to disable.
-  creation_nudge_interval: 15
+  # The active model can patch skills directly. For automatic skill reviews,
+  # enable auxiliary.background_review.enabled and set a positive interval.
+  creation_nudge_interval: 0
 
   # External skill directories — share skills across tools/agents without
   # copying them into ~/.hermes/skills/.  Each path is expanded (~ and ${VAR})

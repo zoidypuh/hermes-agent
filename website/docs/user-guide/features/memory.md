@@ -371,7 +371,7 @@ every entry it overwrote or removed.
 
 ## Background review notifications (`display.memory_notifications`)
 
-After a turn, the background self-improvement review may quietly save a memory
+When enabled, the background review may save a memory
 or update a skill. This is Hermes' consent-aware learning loop: repeated
 corrections and durable workflow lessons become compact memory entries or
 procedural skills, while `write_approval` can stage those writes for review
@@ -434,13 +434,13 @@ To reduce review work without changing the main conversation's effort, adjust `m
 
 ### Disabling automatic reviews (`enabled`)
 
-The review fork can burn a meaningful share of total tokens on busy hosts.
-Operators can disable it without zeroing nudge intervals:
+This fork defaults to the following setting for both memory and skill reviews.
+It leaves direct writes and external memory providers available.
 
 ```yaml
 auxiliary:
   background_review:
-    enabled: true              # false = skip automatic post-turn forks
+    enabled: false
 ```
 
 With `enabled: false`, automatic post-turn forks do not spawn; manual

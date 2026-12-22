@@ -123,7 +123,7 @@ def _make_recorder_class(captured=None, record_on_run=()):
     return _Recorder
 
 
-def test_review_fork_inherits_parent_cached_system_prompt():
+def test_review_fork_inherits_parent_cached_system_prompt(enable_background_review):
     """The review fork's _cached_system_prompt must equal the parent's byte-for-byte.
 
     Anthropic's prefix cache keys on exact bytes; any divergence (timestamp
@@ -169,7 +169,7 @@ def test_review_fork_inherits_parent_cached_system_prompt():
     )
 
 
-def test_review_fork_inherits_parent_ephemeral_system_prompt():
+def test_review_fork_inherits_parent_ephemeral_system_prompt(enable_background_review):
     """The fork must send the parent's complete effective system prompt.
 
     Gateway session context is appended through ``ephemeral_system_prompt`` at
@@ -202,7 +202,7 @@ def test_review_fork_inherits_parent_ephemeral_system_prompt():
     assert captured["ephemeral_system_prompt"] == agent.ephemeral_system_prompt
 
 
-def test_review_fork_inherits_prefill_and_provider_routing():
+def test_review_fork_inherits_prefill_and_provider_routing(enable_background_review):
     """Non-routed fork must inherit prefill messages and OpenRouter pins.
 
     Prefill messages are inserted right after the system message at
@@ -239,7 +239,7 @@ def test_review_fork_inherits_prefill_and_provider_routing():
     assert init_kwargs.get("provider_sort") == agent.provider_sort
 
 
-def test_review_fork_pins_session_start_and_session_id():
+def test_review_fork_pins_session_start_and_session_id(enable_background_review):
     """Defensive complement to cached-system-prompt inheritance.
 
     Even though ``_cached_system_prompt`` inheritance short-circuits the
@@ -278,7 +278,7 @@ def test_review_fork_pins_session_start_and_session_id():
 
 
 
-def test_routed_review_fork_does_not_inherit_reasoning_config():
+def test_routed_review_fork_does_not_inherit_reasoning_config(enable_background_review):
     """Routed aux path: the fork must NOT inherit the parent's reasoning_config.
 
     When ``auxiliary.background_review.{provider,model}`` routes the review
