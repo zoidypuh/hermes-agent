@@ -171,7 +171,7 @@ method("media.attach", params=MediaAttachParams, result=AttachedMediaResult,
 
 
 class MediaAttachBytesParams(SessionParams):
-    """``content_base64`` (or the ``data`` alias) carries the bytes (≤ 64 MiB decoded); ``filename`` /
+    """``content_base64`` (or the ``data`` alias) carries the bytes (≤ 256 MiB decoded); ``filename`` /
     ``ext`` name the extension, which decides audio vs video (ambiguous containers by their streams)."""
 
     content_base64: str | None = None

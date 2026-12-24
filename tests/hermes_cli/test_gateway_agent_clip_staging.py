@@ -64,6 +64,25 @@ def test_a_hint_line_typed_in_the_prompt_never_uploads_a_host_file(tmp_path):
     assert "[Audio attached at: /etc/hostname | 1s]" in text and str(wav) not in text
 
 
+def test_native_clip_size_boundary(tmp_path, monkeypatch):
+    from pathlib import Path
+    import pytest
+    from hermes_cli.gateway_agent import ClipRefused, _stage_clip
+
+    clip = tmp_path / "boundary.mp4"
+    limit = 256 * 1024 * 1024
+    staged = {"path": "/owner/boundary.mp4", "mime": "video/mp4"}
+    connection = SimpleNamespace(call=lambda *args, **kwargs: staged)
+    # Keep the stat real, but avoid allocating a full-size base64 payload.
+    monkeypatch.setattr(Path, "read_bytes", lambda self: b"clip")
+    with clip.open("wb") as stream:
+        stream.truncate(limit)
+        assert _stage_clip(connection, "s", clip) == staged
+        stream.truncate(limit + 1)
+        with pytest.raises(ClipRefused, match="256 MiB"):
+            _stage_clip(connection, "s", clip)
+
+
 def test_an_attached_path_that_is_not_a_regular_file_is_refused_unread(tmp_path):
     from hermes_cli.gateway_agent import ClipRefused
     import pytest
