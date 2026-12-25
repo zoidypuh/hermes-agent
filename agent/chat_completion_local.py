@@ -18,6 +18,27 @@ from utils import env_int
 
 logger = logging.getLogger(__name__)
 
+PEG_NATIVE_MESSAGE = "The model produced output that does not match the expected peg-native format"
+
+
+class PegNativeError(Exception):
+    """llama-server failed to parse generated output. Never echo raw generation text."""
+
+    def __init__(self, *, delivered: bool = False):
+        super().__init__(PEG_NATIVE_MESSAGE)
+        self.delivered = delivered
+
+
+def peg_native_response_error(response) -> PegNativeError | None:
+    """CLIProxy can return the error in a successful HTTP response."""
+    if getattr(response, 'choices', None):
+        return None
+    error = getattr(response, 'error', None)
+    message = error.get('message') if isinstance(error, dict) else getattr(error, 'message', error)
+    if isinstance(message, str) and PEG_NATIVE_MESSAGE.lower() in message.lower():
+        return PegNativeError()
+    return None
+
 
 def _streams_llamacpp(agent) -> bool:
     """True when this agent's chat requests go to llama-server: the managed server, or a

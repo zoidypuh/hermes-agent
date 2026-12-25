@@ -1588,7 +1588,14 @@ def _run_api_retry_loop(agent, s: _LoopState) -> Optional[dict[str, Any]]:
         return gpu.result
     s.api_start_time = time.time()
     _run_phase(announce_api_call, agent, s)
+    first_attempt = True
     while s.retry_count < s.max_retries:
+        # Comfy may take the GPU during normal provider backoff.
+        if not first_attempt and getattr(agent, "_ninfer_gpu_wait", None):
+            gpu = _run_phase(wait_for_gpu, agent, s, api_error=None)
+            if gpu.action in ("return", "break"):
+                return gpu.result
+        first_attempt = False
         _ng = _run_phase(nous_rate_limit_guard, agent, s)
         if _ng.action == "return":
             return _ng.result

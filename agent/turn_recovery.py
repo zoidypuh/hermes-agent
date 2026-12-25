@@ -705,6 +705,9 @@ def recover_after_classification(
     Returns ``(retry_now, recovered_with_pool)``; the latter feeds the Nous rate-limit guard."""
     from agent.conversation_loop import _is_nous_inference_route
 
+    if (getattr(classified, 'error_context', None) or {}).get('peg_native'):
+        return False, False
+
     # The 402 clamp runs before pool rotation (which would bench a credential with credit). A ``reasoning.context``
     # 400 is reasoning_mandatory, whose rung drops the whole reasoning config; omit only the all_turns opt-in first.
     if _recover_welcome_tier(agent, classified, _retry) or _clamp_to_affordable_budget(
@@ -1058,6 +1061,8 @@ def nonretryable_client_error_result(
         _nonretryable_summary = f"{_nonretryable_summary} (matched patterns: {_matched})"
     _plabel = provider_label_for(provider)
     _label = _NONRETRYABLE_LABELS.get(classified.reason, f"{_plabel} rejected the request and retrying won't help")
+    if (getattr(classified, 'error_context', None) or {}).get('peg_native'):
+        _label = 'llama.cpp output parser failed'
     agent._emit_diagnostic_status(TerminalFailureText(f"❌ {_label}: {_nonretryable_summary}"))
     # The endpoint/status trace is developer detail: verbose only (the log has it always).
     if getattr(agent, "verbose_logging", False):

@@ -16,6 +16,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Callable, Dict, Iterator, Optional, Sequence
 
+from agent.chat_completion_local import PEG_NATIVE_MESSAGE
 from agent.error_classifier_missing_model import _MODEL_NOT_FOUND_MATCHERS
 from agent.provider_error_resets import body_reset
 from agent.retry_utils import (
@@ -1044,9 +1045,19 @@ def _gemini_prompt_block_marker(exc: Any) -> Optional[bool]:
     return True if is_block else None
 
 
+def is_peg_native_error(error: Exception) -> bool:
+    """The SDK can put the parser message in either the exception or its body."""
+    return PEG_NATIVE_MESSAGE.lower() in _build_error_msg(error, _extract_error_body(error))
+
+
 def _provider_special_cases(c: _Ctx) -> Optional[Verdict]:
     """Highest-priority provider-specific shapes that a status code would misroute."""
     msg, status = c.msg, c.status_code
+    if PEG_NATIVE_MESSAGE.lower() in msg:
+        return _v(_R.format_error, retryable=False, should_fallback=not getattr(c.error, 'delivered', False),
+                  error_context={'peg_native': True, 'display_message': (
+                      'llama.cpp could not parse the model output (peg-native format). '
+                      'Check the model’s chat template and tool parser, or switch models with /model.')})
     # Deterministic for this context: another provider would receive the same connector result.
     if c.code == "data_policy_denied":
         return _v(_R.data_policy_denied, retryable=False, should_fallback=False)

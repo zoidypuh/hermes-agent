@@ -102,3 +102,24 @@ def test_stream_5xx_unmasked_by_probe_4xx(monkeypatch):
     assert not handled  # loop stops, error propagates
     assert call.result["error"] is real  # the REAL validation error replaces the opaque 500
     assert call.result["response"] is None
+
+
+def test_error_envelope_is_never_a_successful_probe(monkeypatch):
+    call = _make_call({"model": "m", "messages": []})
+    error = {"message": "The model produced output that does not match the expected peg-native format."}
+    monkeypatch.setattr(h, "interruptible_api_call", lambda *_: SimpleNamespace(choices=None, error=error))
+    assert not _run_handle_stream_error(call, _StreamErr(500))
+    assert not call.buffered and not call.deltas
+    assert call.result['response'] is None
+    assert 'peg-native' in str(call.result['error'])
+
+
+def test_opaque_5xx_probe_raised_parser_error_wins(monkeypatch):
+    call = _make_call({'model': 'm', 'messages': []})
+
+    def probe(*args):
+        raise RuntimeError('The model produced output that does not match the expected peg-native format.')
+
+    monkeypatch.setattr(h, 'interruptible_api_call', probe)
+    assert not _run_handle_stream_error(call, _StreamErr(500))
+    assert 'peg-native' in str(call.result['error'])

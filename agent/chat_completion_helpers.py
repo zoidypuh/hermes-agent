@@ -29,10 +29,12 @@ from hermes_cli.timeouts import get_provider_request_timeout, get_provider_stale
 from hermes_constants import PARTIAL_STREAM_STUB_ID, FINISH_REASON_LENGTH
 from agent.error_classifier import (
     FailoverReason, PROVIDER_STREAM_EMPTY_FRAME_ERROR_CODE, PROVIDER_STREAM_NON_JSON_ERROR_CODE,
-    _extract_status_code)
+    _extract_status_code, is_peg_native_error)
 from agent.sdk_transform_bypass import bypass_chat_sdk_request_transform
 from agent.errors import EmptyStreamError
-from agent.chat_completion_local import _streams_llamacpp, stale_giveup
+from agent.chat_completion_local import (
+    PegNativeError, _streams_llamacpp, peg_native_response_error, stale_giveup,
+)
 from agent.chat_completion_headers import _chat_completion_capturing_headers
 from agent.chat_completion_stream_monitor import StreamingWaitMonitor, StreamLifetimeExceeded
 from agent.transports.chat_completions import is_router_timeout_shim, router_timeout_shim_may_follow
@@ -2814,6 +2816,8 @@ class _StreamingCall(StreamingWaitMonitor):
         ProviderStreamError for providers (DeepInfra) that send validation errors
         as in-stream chunks (choices=None + error_type/error_message), which
         would otherwise surface as a misleading EmptyStreamError plus retries."""
+        if failure := peg_native_response_error(chunk):
+            raise failure
         usage = chunk.usage if hasattr(chunk, "usage") and chunk.usage else None  # final usage chunk
         # Without this check the error is silently dropped and the stream ends empty → EmptyStreamError →
         # misleading "empty stream" message and pointless retries on the same bad request. (#65631)
@@ -3461,6 +3465,12 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.debug("Streaming worker caught %s after request cancellation — exiting without retry.", type(e).__name__)
             return False
         e = self._as_lifetime_error(e)  # a cap kill: transient, and its copy names the setting
+        # Already actionable: an unchanged non-streaming probe repeats the same generation.
+        if is_peg_native_error(e):
+            self.result['error'] = PegNativeError(delivered=bool(
+                self.deltas_were_sent['yes'] or self.first_delta_fired['done'] or self._visible_text_delivered()
+                or self.result.get('partial_tool_names') or self.provider_tool_in_flight['yes']))
+            return False
         _is_timeout = isinstance(e, (_httpx.ReadTimeout, _httpx.ConnectTimeout, _httpx.PoolTimeout, StreamLifetimeExceeded))
         # ReadError: abort/reset mid-body (stale-kill shutdown under a parked reader, ECONNRESET) — retry loop owns it.
         # anthropic.APIConnectionError: the Anthropic SDK wraps connect/read drops
@@ -3502,6 +3512,10 @@ class _StreamingCall(StreamingWaitMonitor):
             self._retry_after_drop(e, attempt, max_retries, mid_tool_call=True, reason="stream_mid_tool_retry_cleanup")
             return True
 
+        if gpu_refusal(self.agent, e):
+            # No stream replay or non-streaming fallback while Comfy owns VRAM.
+            self.result["error"] = e
+            return False
         if _is_transient or _is_empty_stream:
             # Transient network / timeout error: retry with a fresh connection first.
             if attempt < max_retries:
@@ -3519,8 +3533,7 @@ class _StreamingCall(StreamingWaitMonitor):
             else:
                 from agent.stream_diag import buffer_connect_exhausted_notice
                 buffer_connect_exhausted_notice(self.agent, e, attempts=max_retries + 1, base_url=self.agent.base_url)
-        elif not gpu_refusal(self.agent, e):
-            # An explicit GPU refusal needs the main loop's wait, not another inference request.
+        else:
             self._maybe_disable_streaming(e)
             logger.exception("Streaming failed before delivery: %s", e)
             if self._unmask_server_error_with_nonstreaming(e):
@@ -3536,7 +3549,7 @@ class _StreamingCall(StreamingWaitMonitor):
         Probe once per 60s window, timestamped on the agent because each outer retry
         builds a fresh _StreamingCall. Deliver a successful probe for this turn WITHOUT latching
         non-streaming (a transient gateway 500 must not permanently disable streaming);
-        on a probe 4xx that error REPLACES the opaque 5xx; any other probe failure keeps
+        a probe 4xx or llama.cpp parser error REPLACES the opaque 5xx; other failures keep
         the original error. The successful delivery is bracketed by its own stream
         start/end pair (the failed attempt already emitted a terminal end), and a response
         that cannot be replayed propagates ``e``. The probe runs on this worker thread while
@@ -3569,6 +3582,9 @@ class _StreamingCall(StreamingWaitMonitor):
         except (KeyboardInterrupt, InterruptedError):
             raise  # the outer handler routes user interrupts; never swallow them
         except Exception as probe_err:
+            if is_peg_native_error(probe_err):
+                self.result['error'] = PegNativeError()
+                return True
             probe_status = _extract_status_code(probe_err)
             if probe_status is not None and probe_status < 500:
                 # The provider's REAL validation error beats the opaque 5xx.
@@ -3579,11 +3595,14 @@ class _StreamingCall(StreamingWaitMonitor):
             return False
         finally:
             self._stream_stale_timeout = stale_timeout
-        logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s "
-                    "(not latched: the 5xx may be transient).",
-                    self.agent.provider or "unknown", self.agent.model or "unknown")
-        self._quiet(self.agent._buffer_status,
-                    "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
+        if failure := peg_native_response_error(probe):
+            self.result['error'] = failure
+            return True
+        choices = getattr(probe, 'choices', None)
+        if not isinstance(choices, (list, tuple)) or not choices or getattr(choices[0], 'message', None) is None:
+            return False
+        if is_router_timeout_shim(probe):
+            return False
         try:
             # The failed attempt already emitted its terminal on_stream_end(finished=False),
             # so the recovered delivery opens and closes its OWN stream pair — consumers must
@@ -3594,6 +3613,10 @@ class _StreamingCall(StreamingWaitMonitor):
             logger.exception("Non-streaming unmask probe response could not be replayed: %s", replay_err)
             return False
         self.result["response"] = replayed
+        logger.info("Streaming 5xx re-issued non-streaming successfully for %s/%s (not latched).",
+                    self.agent.provider or "unknown", self.agent.model or "unknown")
+        self._quiet(self.agent._buffer_status,
+                    "⚠  Streaming failed with a provider server error; the non-streaming retry succeeded.")
         return True
 
     def _call_wire(self, stream_attempt_id: int):
@@ -3851,7 +3874,7 @@ class _StreamingCall(StreamingWaitMonitor):
             error, response = self._abandon_error, None
             self._forget_invisible_deltas(error)  # nothing visible: retry, not a stub
         if error is not None:
-            if self.deltas_were_sent["yes"]:
+            if self.deltas_were_sent["yes"] and not isinstance(error, PegNativeError):
                 return self._partial_stream_stub(error)
             raise error
         if response is not None:

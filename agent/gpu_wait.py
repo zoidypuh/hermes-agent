@@ -59,7 +59,7 @@ def _gpu_pressure(text: str) -> bool:
 
 def gpu_refusal(agent: Any, error: Exception) -> bool:
     status = getattr(error, "status_code", None)
-    if status not in (500, 502, 503, 504) or not (config := _settings(agent)):
+    if status not in (None, 500, 502, 503, 504) or not (config := _settings(agent)):
         return False
     # CLIProxy can wrap a JSON upstream error in an auth_unavailable message.
     text = f"{error} {getattr(error, 'body', '')}".lower()
@@ -67,10 +67,6 @@ def gpu_refusal(agent: Any, error: Exception) -> bool:
         return True
     # A shared server can exit between admission and the proxy connecting.
     # Only bypass the streaming replay when contention is actually confirmed.
-    if "engine" not in config or not any(marker in text for marker in (
-        "connection refused", "connection reset by peer", "i/o timeout", "model is loading",
-    )):
-        return False
     with httpx.Client(timeout=1.5, trust_env=False) as client:
         return bool(_busy_reason(client, config))
 
@@ -124,6 +120,20 @@ def _model_resident(client: httpx.Client, config: dict) -> bool:
     return False
 
 
+def _comfy_allocated(client: httpx.Client, base: str) -> bool:
+    """Active Comfy torch bytes, not allocator cache or other GPU processes."""
+    devices = _get(client, base, '/system_stats').get('devices')
+    for device in devices if isinstance(devices, list) else ():
+        if not isinstance(device, dict) or device.get('type') != 'cuda':
+            continue
+        total, free = device.get('torch_vram_total'), device.get('torch_vram_free')
+        # Ignore the small persistent CUDA workspace after Comfy unloads.
+        if type(total) is int and type(free) is int and 0 <= free <= total:
+            if total - free >= 256 * 1024**2:
+                return True
+    return False
+
+
 def _busy_reason(client: httpx.Client, config: dict) -> str:
     # Only /prompt's count is needed. /queue would expose the entire workflow.
     urls = config.get("comfy_urls")
@@ -131,11 +141,13 @@ def _busy_reason(client: httpx.Client, config: dict) -> str:
         if isinstance(base, str) and base:
             info = _get(client, base, "/prompt").get("exec_info")
             remaining = info.get("queue_remaining") if isinstance(info, dict) else None
+            if _comfy_allocated(client, base):
+                return "ComfyUI is holding GPU memory"
             if type(remaining) is int and remaining > 0:
                 # Remote API jobs leave the local model resident; only wait if it is gone.
                 if not _model_resident(client, config):
                     return "ComfyUI is rendering or has queued jobs"
-                break
+                continue
 
     engine = config.get("engine", "ninfer")
     if _restore_pending(config, engine) and not _model_resident(client, config):
@@ -187,6 +199,12 @@ def wait_for_gpu(
             notice = f"⏳ {reason}. Waiting for the GPU" + (f" — {hint}" if hint else "")
             agent._emit_diagnostic_status(notice)
             agent._emit_diagnostic_wait(notice)
+        # Comfy can clear the journal before the server accepts requests. Only
+        # extend a confirmed handoff, never an unrelated provider outage.
+        servers = config.get("gpu_servers")
+        restoring = (config.get("engine") == "glimmer" and isinstance(servers, dict)
+                     and "glimmer" in servers.values())
+        grace_polls = 24  # two minutes at the five-second polling interval
         while reason or agent._interrupt_requested:
             agent._touch_activity(f"Waiting for GPU: {reason}")
             result = turn_interrupt_exit.interruptible_backoff_sleep(
@@ -201,6 +219,11 @@ def wait_for_gpu(
                 return GPUWait("break")
             previous = reason
             reason = _busy_reason(client, config)
+            if reason:
+                grace_polls = 24
+            elif restoring and grace_polls and not _model_resident(client, config):
+                grace_polls -= 1
+                reason = "ComfyUI released VRAM; waiting for Glimmer to be ready"
             if reason and reason != previous:
                 agent._emit_diagnostic_wait(f"⏳ {reason}. Waiting for the GPU")
     name = agent.model if "engine" in config else "nInfer"

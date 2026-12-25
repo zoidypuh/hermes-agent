@@ -13,8 +13,10 @@ import logging
 import time
 from typing import Any, Dict, Optional
 
+from agent.chat_completion_local import peg_native_response_error
 from agent.credential_auth_recovery import end_auth_episodes
 from agent.error_classifier import FailoverReason
+from agent.gpu_wait import wait_for_gpu
 from agent.prompt_cache_lifecycle import start_prompt_cache_warming
 from agent.provider_outage_budget import note_model_response
 from agent.turn_api_call import stop_thinking_spinner
@@ -123,6 +125,10 @@ def check_api_response(
 
     api_duration = time.time() - api_start_time
 
+    # Raise before stopping the spinner: the exception handler owns that cleanup.
+    if agent.api_mode == 'chat_completions' and (failure := peg_native_response_error(response)):
+        raise failure
+
     # Silent stop: the response box / tool messages that follow are more informative.
     thinking_spinner = stop_thinking_spinner(agent, thinking_spinner)
 
@@ -135,6 +141,15 @@ def check_api_response(
 
     response_invalid, error_details = validate_response_shape(agent, response)
     if response_invalid:
+        # A local proxy can wrap a failed GPU handoff in HTTP 200. Check for
+        # actual contention before consuming a retry or announcing an outage.
+        if agent.api_mode == 'chat_completions' and not getattr(agent, '_current_streamed_assistant_text', ''):
+            gpu = wait_for_gpu(
+                agent, _retry=_retry, messages=messages, conversation_history=conversation_history,
+                api_call_count=api_call_count, api_error=None,
+            )
+            if gpu.action != 'fallthrough':
+                return _verdict(gpu.action, gpu.result)
         _iv = retry_invalid_response(
             agent, response=response, error_details=error_details, _retry=_retry,
             thinking_spinner=thinking_spinner, messages=messages, api_messages=api_messages,

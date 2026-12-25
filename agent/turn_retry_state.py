@@ -64,6 +64,7 @@ class TurnRetryState:
     reasoning_clamp_drop_visit: int | None = None
     oauth_1m_beta_retry_attempted: bool = False
     llama_cpp_grammar_retry_attempted: bool = False
+    serial_tools_retry_visit: int | None = None
 
     # Transport / rate-limit recovery
     primary_recovery_attempted: bool = False

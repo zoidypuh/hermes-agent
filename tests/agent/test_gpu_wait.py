@@ -9,7 +9,9 @@ from tests.fakes.fake_llm_provider import FakeLLMServer, Raw, Text, write_hermes
 
 
 def _agent(tmp_path, monkeypatch, primary, model="ninfer", extra_config=""):
-    from run_agent import AIAgent
+    # The test runner already activated dependencies; don't probe the real install.
+    with patch('pm.environments.payload_venv', return_value=None):
+        from run_agent import AIAgent
 
     home = write_hermes_home(tmp_path / ".hermes", primary.base_url)
     config = home / "config.yaml"
@@ -42,11 +44,15 @@ def test_busy_queue_then_vram_wait_preserves_request_budget(tmp_path, monkeypatc
         def get(client, url, **kwargs):
             path = httpx.URL(url).path
             probes.append(path)
+            if path == '/system_stats':
+                return httpx.Response(200, json={})
             if path == "/prompt":
-                left = 0 if error and not primary.main_requests() else next(queue)
+                left = 0 if error and not primary.main_requests() else next(queue, 0)
                 return httpx.Response(200, json={"exec_info": {"queue_remaining": left}})
             if path == "/status":
-                return httpx.Response(200, json={"loaded": not primary.main_requests() and bool(error),
+                # Once admitted, nInfer is resident on the retry preflight.
+                loaded = (not primary.main_requests() and bool(error)) or probes.count('/plan') >= 2
+                return httpx.Response(200, json={"loaded": loaded,
                                                  "auto_load_on_request": True})
             assert path == "/plan"
             return next(plans)
@@ -86,7 +92,7 @@ def test_unavailable_monitors_do_not_block_or_leak_to_other_models(tmp_path, mon
         with patch.object(httpx.Client, "get", side_effect=httpx.ConnectError("offline")) as probe:
             result = agent.run_conversation("hello")
         assert result["final_response"] == "ok"
-        assert probe.call_count == (2 if model == "ninfer" else 0)
+        assert probe.call_count == (3 if model == "ninfer" else 0)
         assert len(primary.main_requests()) == 1
 
 
@@ -122,7 +128,7 @@ def test_shared_model_waits_until_its_own_restore_finishes(tmp_path, monkeypatch
                 patch.object(agent, "_emit_diagnostic_status") as notices:
             result = agent.run_conversation("hello")
         assert waits == [int(race)] * 2
-        assert set(probes) == {"/prompt"}
+        assert set(probes) == {"/prompt", "/system_stats"}
         assert result["final_response"] == "ready"
         assert len(primary.main_requests()) == 1 + int(race)
         assert "llama/glimmer" in str(notices.call_args_list[-1])
@@ -261,6 +267,8 @@ def test_restore_pending_does_not_park_a_model_that_is_already_loaded(tmp_path):
     def get(client, path, **kwargs):
         if httpx.URL(path).path == "/prompt":
             return httpx.Response(200, json={"exec_info": {"queue_remaining": 0}})
+        if httpx.URL(path).path == '/system_stats':
+            return httpx.Response(200, json={})
         assert httpx.URL(path).path == "/health"
         if loaded["value"]:
             return httpx.Response(200, json={"status": "ok"})
@@ -281,3 +289,133 @@ def test_glimmer_settings_carry_gpu_servers_for_residency_probe(tmp_path):
            "gpu_servers": {"http://100.79.30.18:8094/v1": "glimmer"}}
     agent = SimpleNamespace(model="llama/glimmer", base_url="http://127.0.0.1:8327/kira/v1", _ninfer_gpu_wait=cfg)
     assert _settings(agent)["gpu_servers"] == cfg["gpu_servers"]
+
+
+def test_idle_comfy_allocation_parks_until_release(tmp_path, monkeypatch):
+    with FakeLLMServer([Text('ready')]) as primary:
+        agent = _agent(tmp_path, monkeypatch, primary, 'llama/glimmer',
+                       '    comfy_models: {llama/glimmer: glimmer}\n')
+        waits = []
+
+        def get(client, url, **kwargs):
+            if httpx.URL(url).path == '/prompt':
+                return httpx.Response(200, json={'exec_info': {'queue_remaining': 0}})
+            assert httpx.URL(url).path == '/system_stats'
+            device = dict(type='cuda', torch_vram_total=2**30, torch_vram_free=2**30 if waits else 0)
+            return httpx.Response(200, json={'devices': [device]})
+
+        def wait(*args, **kwargs):
+            assert not waits and not primary.main_requests()
+            waits.append(True)
+
+        with patch.object(httpx.Client, 'get', get), \
+                patch('agent.turn_interrupt_exit.interruptible_backoff_sleep', wait):
+            result = agent.run_conversation('hello')
+        assert waits == [True]
+        assert len(primary.main_requests()) == 1
+        assert result['final_response'] == 'ready'
+
+
+@pytest.mark.parametrize('queued', [0, 1])
+def test_allocated_comfy_memory_blocks_even_healthy_glimmer(tmp_path, queued):
+    from agent.gpu_wait import _busy_reason
+    config = _remote_config(tmp_path, 'http://glimmer/v1', 'glimmer')
+    device = dict(type='cuda', torch_vram_total=2**30, torch_vram_free=0)
+    replies = {'/prompt': {'exec_info': {'queue_remaining': queued}},
+               '/system_stats': {'devices': [device]}, '/health': {'status': 'ok'}}
+
+    def get(client, url, **kwargs):
+        return httpx.Response(200, json=replies[httpx.URL(url).path])
+
+    with patch.object(httpx.Client, 'get', get), httpx.Client() as client:
+        assert _busy_reason(client, config) == 'ComfyUI is holding GPU memory'
+        device['torch_vram_free'] = 2**30 - 64 * 1024**2
+        assert not _busy_reason(client, config)
+        device['torch_vram_free'] = None
+        assert not _busy_reason(client, config)
+
+
+@pytest.mark.parametrize("race", [False, True])
+def test_glimmer_waits_through_health_gap(tmp_path, monkeypatch, race):
+    config = ("    comfy_models: {llama/glimmer: glimmer}\n"
+              "    gpu_servers: {'http://glimmer/v1': glimmer}\n")
+    script = [Raw(body='{"error":{"message":"auth_unavailable"}}', status=503)] if race else []
+    with FakeLLMServer([*script, Text("ready")]) as primary:
+        agent = _agent(tmp_path, monkeypatch, primary, "llama/glimmer", config)
+        waits = []
+
+        def get(client, url, **kwargs):
+            path = httpx.URL(url).path
+            if path == "/health":
+                assert waits
+                return httpx.Response(200, json={"status": "ok" if len(waits) >= 3 else "loading"})
+            busy = not waits and (not race or bool(primary.main_requests()))
+            device = dict(type="cuda", torch_vram_total=2**30, torch_vram_free=0 if busy else 2**30)
+            return httpx.Response(200, json={"devices": [device], "exec_info": {"queue_remaining": 0}})
+
+        def wait(*args, **kwargs):
+            waits.append(len(primary.main_requests()))
+            assert len(waits) <= 3
+
+        with patch.object(httpx.Client, "get", get), \
+                patch("agent.turn_interrupt_exit.interruptible_backoff_sleep", wait):
+            result = agent.run_conversation("hello")
+        assert waits == [int(race)] * 3
+        assert len(primary.main_requests()) == 1 + int(race)
+        assert result["final_response"] == "ready"
+
+
+@pytest.mark.parametrize('model', ['llama/glimmer', 'ninfer'])
+@pytest.mark.parametrize('status', [200, 502])
+def test_proxy_error_during_comfy_handoff_waits_without_charging_retry(tmp_path, monkeypatch, model, status):
+    # The proxy can wrap a server failure in HTTP 200 with null choices.
+    error = Raw(status=status, body=json.dumps({'choices': None, 'error': {'code': 503, 'message': 'model is loading'}}))
+    with FakeLLMServer([error, Text('ready')]) as primary:
+        agent = _agent(tmp_path, monkeypatch, primary, model,
+                       '    comfy_models: {llama/glimmer: glimmer}\n')
+        agent._disable_streaming = status == 200
+        waits, notices = [], []
+        agent.status_callback = lambda kind, text: notices.append(text)
+
+        def get(client, url, **kwargs):
+            if httpx.URL(url).path == '/prompt':
+                return httpx.Response(200, json={'exec_info': {'queue_remaining': 0}})
+            held = bool(primary.main_requests()) and not waits
+            device = dict(type='cuda', torch_vram_total=2**34, torch_vram_free=0 if held else 2**34)
+            return httpx.Response(200, json={'devices': [device]})
+
+        def wait(*args, **kwargs):
+            waits.append((kwargs.get('activity_label'), len(primary.main_requests())))
+
+        with patch.object(httpx.Client, 'get', get), \
+                patch('agent.turn_interrupt_exit.interruptible_backoff_sleep', wait):
+            result = agent.run_conversation('hello')
+        assert waits == [('Waiting for GPU', 1)]
+        assert result['final_response'] == 'ready'
+        first, resumed = primary.main_requests()
+        assert first['messages'] == resumed['messages']
+        assert sum('ComfyUI' in text for text in notices) == 1
+        assert not any('Invalid API response' in text for text in notices)
+
+
+def test_ninfer_rechecks_comfy_when_gpu_taken_during_retry_backoff(tmp_path, monkeypatch):
+    with FakeLLMServer([Raw(body='{"choices":null}'), Text('ready')]) as primary:
+        agent = _agent(tmp_path, monkeypatch, primary)
+        agent._disable_streaming = True
+        agent._api_max_retries = 2
+        waits = []
+
+        def get(client, url, **kwargs):
+            held = len(waits) == 1
+            device = dict(type='cuda', torch_vram_total=2**34, torch_vram_free=0 if held else 2**34)
+            return httpx.Response(200, json={'devices': [device], 'exec_info': {'queue_remaining': 0}})
+
+        def wait(*args, **kwargs):
+            waits.append((kwargs['activity_label'], len(primary.main_requests())))
+
+        with patch.object(httpx.Client, 'get', get), \
+                patch('agent.turn_interrupt_exit.interruptible_backoff_sleep', wait):
+            result = agent.run_conversation('hello')
+        assert waits == [('retry backoff (1/2)', 1), ('Waiting for GPU', 1)]
+        assert result['final_response'] == 'ready'
+        assert len(primary.main_requests()) == 2

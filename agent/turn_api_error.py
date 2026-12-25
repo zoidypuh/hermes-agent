@@ -33,6 +33,20 @@ from agent.turn_recovery import (
 logger = logging.getLogger("agent.conversation_loop")
 
 
+def _try_serial_tools(agent, retry, error, kwargs) -> bool:
+    """Narrow Glimmer's output grammar once without changing schemas or forced choices."""
+    visit = route_visit(agent)
+    if (agent.api_mode != 'chat_completions' or agent.model != 'llama/glimmer'
+            or getattr(error, 'delivered', False) or getattr(agent, '_current_streamed_assistant_text', '')
+            or retry.serial_tools_retry_visit == visit or not kwargs or not kwargs.get('tools')
+            or kwargs.get('tool_choice') == 'none' or 'parallel_tool_calls' in kwargs
+            or 'parallel_tool_calls' in (kwargs.get('extra_body') or {})):
+        return False
+    retry.serial_tools_retry_visit = visit
+    logger.info('llama.cpp peg-native output failure; retrying once with serial tool calls')
+    return True
+
+
 @dataclass
 class ApiErrorVerdict:
     """``action``: ``"continue"`` (retry the API call), ``"break"`` (leave the retry loop:
@@ -154,6 +168,10 @@ def handle_api_error(
         retry_count=retry_count, max_retries=max_retries, retryable=classified.retryable,
         reason=classified.reason.value,
     )
+
+    if (getattr(classified, 'error_context', None) or {}).get('peg_native'):
+        if not is_interrupt_requested(agent) and _try_serial_tools(agent, _retry, api_error, api_kwargs):
+            return _verdict('continue')
 
     # A load can race the queue preflight. Park before rotating credentials or
     # charging a retry, but only while a read-only probe confirms contention.
