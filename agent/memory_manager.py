@@ -56,6 +56,9 @@ _MAX_STUCK_CALLS = 4
 # While the gate is closed, one call per interval goes through, so a recovered backend proves itself
 # without waiting for an orphan to return.
 _PROBE_INTERVAL_S = 60.0
+# Recall over this many characters spills once ``memory.prefetch_spill_enabled`` opts in and
+# hooks.output_spill sets no ``max_chars``. Recall rides every later request, so it stays below the hook default.
+_RECALL_SPILL_CHARS = 10_000
 # Hard cap on calls in flight per (home, provider), orphans included: failed probes pin one more thread
 # each, so admission (probes too) stops here and a backend that stays wedged pins a bounded number.
 _MAX_INFLIGHT_CALLS = 16
@@ -320,7 +323,7 @@ class MemoryManager:
             # Recall is provider-ranked: keep it whole unless this profile opts in.
             # Snapshot both gates at registration, never re-read them mid-conversation.
             memory = load_config().get("memory", {})
-            spill_config = get_spill_config()
+            spill_config = get_spill_config(default_max_chars=_RECALL_SPILL_CHARS)
             if not (isinstance(memory, dict) and memory.get("prefetch_spill_enabled", False) is True):
                 # Off by default, but keep a ceiling so a runaway provider can't overflow the context.
                 spill_config["max_chars"] = max(spill_config["max_chars"] * 10, 100_000)
@@ -439,7 +442,7 @@ class MemoryManager:
             # Prefetch is stamped into the user turn's api_content and replayed every later turn.
             # Opt-in spill limits that replay; a validated context is already bounded and is left intact.
             result = spill_if_oversized(
-                result, session_id=session_id, source=f"{provider.name} memory prefetch",
+                result, session_id=session_id, source=f"{provider.name} memory prefetch output",
                 config=self._external_prefetch_spill_config,
             )
         return result
