@@ -810,6 +810,8 @@ def _load_provider_state_with_source(
     state = _provider_state_in(auth_store, provider_id)
     if state is not None:
         return state, _auth_file_path()
+    if _skip_global_auth(auth_store, provider_id):
+        return None, None
     global_state = _provider_state_in(_load_global_auth_store(), provider_id)
     return (global_state, _global_auth_file_path()) if global_state is not None else (None, None)
 
@@ -927,13 +929,14 @@ def read_credential_pool(provider_id: None = None) -> dict[str, Any]: ...
 def read_credential_pool(provider_id: str) -> list[Any]: ...
 def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | list[Any]:
     """Return the persisted credential pool, or one provider slice (global auth.json fallback per provider when empty)."""
-    pool = raw if isinstance(raw := _load_auth_store().get("credential_pool"), dict) else {}
+    store = _load_auth_store()
+    pool = raw if isinstance(raw := store.get("credential_pool"), dict) else {}
     global_pool = graw if isinstance(graw := _load_global_auth_store().get("credential_pool"), dict) else {}
     if provider_id is None:
         merged = dict(pool)
         for gp_key, gp_entries in global_pool.items():
             existing = merged.get(gp_key)
-            if not (isinstance(gp_entries, list) and gp_entries):
+            if _skip_global_auth(store, gp_key) or not (isinstance(gp_entries, list) and gp_entries):
                 continue
             if not (isinstance(existing, list) and existing) and not pool_is_per_profile(gp_key):  # profile wins
                 merged[gp_key] = list(gp_entries)
@@ -942,8 +945,17 @@ def read_credential_pool(provider_id: Optional[str] = None) -> dict[str, Any] | 
     provider_entries = pool.get(provider_id)
     if isinstance(provider_entries, list) and provider_entries:
         return list(provider_entries)
+    if _skip_global_auth(store, provider_id):
+        return []
     global_entries = global_pool.get(provider_id) if not pool_is_per_profile(provider_id) else None  # agent-CLI logins
     return list(global_entries) if isinstance(global_entries, list) else []
+
+
+def _skip_global_auth(store: dict[str, Any], provider: str) -> bool:
+    """Allow a profile to opt out of inheriting a particular root login."""
+    section = store.get("suppressed_sources")
+    sources = section.get(provider) if isinstance(section, dict) else None
+    return isinstance(sources, list) and "global_fallback" in sources
 
 
 _POOL_STATUS_FIELDS = (

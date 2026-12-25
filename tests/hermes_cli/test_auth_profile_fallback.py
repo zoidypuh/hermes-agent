@@ -459,3 +459,20 @@ def test_write_pool_never_merges_cooldown_onto_reauthed_entry(classic_env):
     assert persisted["access_token"] == "sk-new"
     assert persisted.get("last_status") != "exhausted"
     assert persisted.get("last_error_code") is None
+
+
+def test_profile_can_decline_global_oauth_without_losing_local_pool(profile_env):
+    from hermes_cli.auth import get_provider_auth_state, read_credential_pool
+
+    root = _make_auth_store({'openai-codex': [{'id': 'root'}], 'other': [{'id': 'other'}]},
+                            {'openai-codex': {'last_auth_error': {}}})
+    _write(profile_env['global'] / 'auth.json', root)
+    profile = _make_auth_store(providers={})
+    profile['suppressed_sources'] = {'openai-codex': ['global_fallback']}
+    _write(profile_env['profile'] / 'auth.json', profile)
+    assert not get_provider_auth_state('openai-codex')
+    assert read_credential_pool('openai-codex') == []
+    assert read_credential_pool() == {'other': [{'id': 'other'}]}
+    profile['credential_pool'] = {'openai-codex': [{'id': 'local'}]}
+    _write(profile_env['profile'] / 'auth.json', profile)
+    assert read_credential_pool('openai-codex') == [{'id': 'local'}]
