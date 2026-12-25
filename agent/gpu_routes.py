@@ -19,7 +19,7 @@ def pending_models(path: object) -> tuple[GPURoute, ...]:
     if not isinstance(path, str) or not path:
         return ()
     try:
-        entries = json.loads(Path(path).read_text(encoding="utf-8"))
+        entries = json.loads(Path(path).read_text(encoding="utf-8-sig"))
     except (OSError, ValueError):
         return ()
     if not isinstance(entries, list):
@@ -49,7 +49,7 @@ def _names(service: dict, model: dict, force_prefix: bool) -> tuple[str, ...]:
 @lru_cache(maxsize=8)
 def _catalog(path: Path, stamp: tuple[int, int, int], servers: tuple[tuple[str, str], ...]) -> dict[str, GPURoute]:
     # Cache only route names and engine labels, never the proxy configuration.
-    doc = yaml.safe_load(path.read_text(encoding="utf-8"))
+    doc = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
     if not isinstance(doc, dict):
         return {}
     targets = dict(servers)

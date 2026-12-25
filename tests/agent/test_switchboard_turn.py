@@ -129,7 +129,7 @@ def test_disabled_stable_and_child_turns_keep_the_original_helper_path(monkeypat
 
 
 def test_tui_clean_header_native_callback_final_flush_and_one_message(monkeypatch):
-    agent, ctl, callback, transport, displayed, api_message, persisted = _native(monkeypatch)
+    _agent, ctl, callback, transport, displayed, api_message, persisted = _native(monkeypatch)
     try:
         assert persisted == HEADER
         assert api_message.startswith("[TUI HUD]\n" + HEADER)
@@ -475,7 +475,7 @@ def test_shared_facade_exception_aborts_and_cleans_ownership(monkeypatch):
 
 @pytest.mark.parametrize("marked", [False, True])
 def test_real_redirect_replaces_cancelled_adapter_and_delivers_final(monkeypatch, marked):
-    agent, old, old_callback, old_transport, displayed, *_ = _native(monkeypatch, agent_type=RedirectAgent)
+    agent, old, old_callback, old_transport, _displayed, *_ = _native(monkeypatch, agent_type=RedirectAgent)
     fresh = RecordingTransport()
     monkeypatch.setattr(switchboard_stream, "RelayHttpTransport", lambda: fresh)
     try:
