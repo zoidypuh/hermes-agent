@@ -9,7 +9,7 @@ from agent import goblin_clarify as goblin
 UID = "807c6dde-253f-4754-92f5-419b89319a6c"
 
 
-@pytest.mark.parametrize("header_fields", ["", " tts=xai speech_tags=supported", " tts=openai speech_tags=omit"])
+@pytest.mark.parametrize("header_fields", ["", " tts=xai speech_tags=supported", " tts=openai speech_tags=omit", " tts=fish speech_tags=supported", " tts=fish speech_tags=omit"])
 def test_compact_modes_and_literal_task_load_real_skill_once(tmp_path, monkeypatch, header_fields):
     from hermes_constants import set_hermes_home_override, reset_hermes_home_override
     from agent.skill_commands import reload_skills

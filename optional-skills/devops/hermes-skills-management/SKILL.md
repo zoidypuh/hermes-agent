@@ -76,17 +76,25 @@ to collect an inventory.
 6. Compare entire packages before retiring archive duplicates: scripts, assets,
    references, and symlink destinations count. Identical `SKILL.md` alone is
    insufficient evidence. Preserve unique versions in the archive.
-7. Prefer curated, commit-pinned plugin installs. Validate the actual surface:
+7. When auditing the library for stale or superseded skills, verify each
+   candidate's artifacts on disk first: referenced templates, scripts, and the
+   install directories they point at. A skill whose infrastructure was deleted
+   is dead weight — archive it rather than fixing its prose. Do the inventory
+   and the plan-mode call proportionately: a read-heavy cleanup pass does not
+   need enforced plan mode; decide scope yourself and proceed.
+   8. Prefer curated, commit-pinned plugin installs. Validate the actual surface:
    backend doctor for Python plugins, packaged entry point and Desktop discovery
    for frontend-only plugins. Keep exported packs free of credentials and local
    private configuration.
-8. Record actions, recovery locations, tests, and unresolved conditions on the
+   9. Record actions, recovery locations, tests, and unresolved conditions on the
    owning Kanban board. New skills become available at the next conversation;
    do not rebuild a running conversation's system prompt.
 
 ## Pitfalls
 
 - A skill archive is recovery data, not an automatic deletion queue.
+- "Obsolete" means the referenced infrastructure is gone, not that the prose
+  is old; check the disk before patching text.
 - Shared files do not imply shared usage telemetry or curator ownership.
 - Pinning a dependent skill does not restore or pin its prerequisites.
 - Shortening a lazily loaded skill does not necessarily reduce startup tokens.

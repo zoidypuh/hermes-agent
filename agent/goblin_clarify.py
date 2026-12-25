@@ -15,7 +15,7 @@ def bind_request(agent, message, *, turn_id=None):
         return
     if not isinstance(message, str):
         return
-    compact = re.match(r"\A\[goblin mode='(text|voice)' uid=([0-9a-f-]{36})(?: tts=(xai|openai) speech_tags=(supported|omit))?\](?:\s|$)", message)
+    compact = re.match(r"\A\[goblin mode='(text|voice)' uid=([0-9a-f-]{36})(?: tts=(xai|openai|fish) speech_tags=(supported|omit))?\](?:\s|$)", message)
     if compact:
         try:
             uid = str(uuid.UUID(compact[2]))
